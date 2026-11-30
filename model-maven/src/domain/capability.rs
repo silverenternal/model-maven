@@ -402,6 +402,13 @@ pub fn annotate_worker_request(request: &mut Value) {
             if fields.get("operator_catalog").and_then(Value::as_bool) == Some(true) {
                 add_feature(&mut required_features, "environment.operator_catalog_v1");
             }
+            if fields.get("scheduler_catalog").and_then(Value::as_bool) == Some(true)
+                || fields.get("scheduler_preview").is_some_and(|v| !v.is_null()) {
+                add_feature(&mut required_features, "environment.scheduler_catalog_v1");
+            }
+            if fields.get("optimizer_catalog").and_then(Value::as_bool) == Some(true) {
+                add_feature(&mut required_features, "environment.optimizer_catalog_v1");
+            }
         }
         "environment_devices" => {
             add_feature(&mut required_features, "environment.device_inventory_v1");

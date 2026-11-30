@@ -25,7 +25,9 @@ enum Edit {
     SetGroups { groups: Option<Vec<Value>> },
     UpdateGraph { changes: Map<String, Value> },
     AddObjective { objective: Value },
+    ConfigureObservedTraining { settings: crate::ai::project::CsvTraining },
     SetParameter { definition: String, name: String, value: Value },
+    SetTrainingParameter { group: String, name: String, value: Value },
     RemoveParameter { definition: String, name: String },
     Connect { from: Port, to: Port },
     Disconnect { from: Port, to: Port },
@@ -78,7 +80,7 @@ fn affected_nodes(graph: &Value, id: &str) -> usize {
         node["dtype_definitions"].as_array().is_some_and(|items| items.iter().any(|item|
             item.as_str().is_some_and(|value| affected.contains(value))))).count())
 }
-fn temporary(graph: &Value) -> Result<(tempfile::NamedTempFile, String), String> {
+pub(super) fn temporary(graph: &Value) -> Result<(tempfile::NamedTempFile, String), String> {
     let bytes = serde_json::to_vec(graph).map_err(|error| error.to_string())?;
     if bytes.len() > 128 * 1024 { return Err("编辑结果超过 128 KiB。".into()); }
     let mut file = tempfile::NamedTempFile::new().map_err(|error| error.to_string())?;
@@ -99,7 +101,7 @@ fn apply(graph: &mut Value, edit: Edit) -> Result<Value, String> {
     match edit {
         Edit::AddNode { node } => Ok(json!({"action":"add_node","id":insert(list(graph, "nodes")?, node)?})),
         Edit::UpdateNode { id, changes } => {
-            patch(list(graph, "nodes")?, &id, changes, &["label", "definition", "dtype_definitions", "track_sequence", "output_name", "axis", "axes", "width", "call_style", "output_style", "inputs", "outputs", "input_shapes", "output_shapes", "input_dtypes", "output_dtypes", "semantics", "draft_rules"])?;
+            patch(list(graph, "nodes")?, &id, changes, &["label", "definition", "dtype_definitions", "track_sequence", "output_name", "axis", "axes", "width", "call_style", "output_style", "inputs", "outputs", "input_shapes", "output_shapes", "input_dtypes", "output_dtypes", "data_fields", "semantics", "draft_rules", "metrics"])?;
             Ok(json!({"action":"update_node","id":id}))
         },
         Edit::CopyNode { id, new_id } => {
@@ -107,6 +109,7 @@ fn apply(graph: &mut Value, edit: Edit) -> Result<Value, String> {
             let mut copy = nodes[index(nodes, &id)?].clone();
             let object = copy.as_object_mut().ok_or("节点无效。")?;
             object.insert("id".into(), json!(new_id));
+            object.remove("data_fields");
             if object.get("kind").and_then(Value::as_str) == Some("output") { object.remove("output_name"); }
             let new_id = insert(nodes, copy)?;
             Ok(json!({"action":"copy_node","id":id,"new_id":new_id,"copies_edges":false,"shares_definition":true}))
@@ -116,11 +119,21 @@ fn apply(graph: &mut Value, edit: Edit) -> Result<Value, String> {
             let connections = graph["edges"].as_array().ok_or("图缺少边数组。")?.iter().filter(|edge| edge["from"]["node"] == id || edge["to"]["node"] == id).count();
             let objectives = graph.get("objectives").and_then(Value::as_array).map_or(0, |items| items.iter().filter(|item| item["output"] == id).count());
             let groups = graph.get("groups").and_then(Value::as_array).map_or(0, |items| items.iter().filter(|group| group["nodes"].as_array().is_some_and(|nodes| nodes.iter().any(|node| node == &id))).count());
+            let parameter_groups = graph.pointer("/training/parameter_groups").and_then(Value::as_array)
+                .map_or(0, |items| items.iter().filter(|group| group["nodes"].as_array().is_some_and(|nodes| nodes.contains(&json!(id)))).count());
+            let groups = groups + parameter_groups;
             if !cascade && connections + objectives + groups > 0 { return Err(format!("节点 {id} 有 {connections} 条连接、{objectives} 个损失和 {groups} 个分组引用；须显式 cascade。")); }
             list(graph, "edges")?.retain(|edge| edge["from"]["node"] != id && edge["to"]["node"] != id);
             if let Some(items) = graph.get_mut("objectives").and_then(Value::as_array_mut) { items.retain(|item| item["output"] != id); }
             if let Some(items) = graph.get_mut("groups").and_then(Value::as_array_mut) {
                 for group in items { if let Some(nodes) = group.get_mut("nodes").and_then(Value::as_array_mut) { nodes.retain(|node| node != &id); } }
+            }
+            if let Some(items) = graph.pointer_mut("/training/parameter_groups").and_then(Value::as_array_mut) {
+                items.retain_mut(|group| {
+                    let Some(nodes) = group.get_mut("nodes").and_then(Value::as_array_mut) else { return false };
+                    nodes.retain(|node| node != &id);
+                    !nodes.is_empty()
+                });
             }
             let nodes = list(graph, "nodes")?; let position = index(nodes, &id)?; nodes.remove(position);
             Ok(json!({"action":"remove_node","id":id,"removed_edges":connections,"removed_objectives":objectives,"affected_groups":groups}))
@@ -154,7 +167,7 @@ fn apply(graph: &mut Value, edit: Edit) -> Result<Value, String> {
             Ok(json!({"action":"set_groups","groups":count}))
         },
         Edit::UpdateGraph { changes } => {
-            let allowed = ["data", "training", "objectives", "supervision", "component_storage"];
+            let allowed = ["data", "training", "runtime_python", "objectives", "supervision", "component_storage", "contracts", "transfer_evidence", "positional_inputs"];
             if changes.is_empty() || changes.keys().any(|key| !allowed.contains(&key.as_str())) {
                 return Err("图设置修改为空或包含不受支持的字段。".into());
             }
@@ -171,6 +184,24 @@ fn apply(graph: &mut Value, edit: Edit) -> Result<Value, String> {
             let output = objective.get("output").and_then(Value::as_str).ok_or("损失声明缺少输出。")?.to_owned();
             list(graph, "objectives")?.push(objective);
             Ok(json!({"action":"add_objective","output":output}))
+        },
+        Edit::ConfigureObservedTraining { settings } => {
+            settings.apply_observed(graph)?;
+            Ok(json!({"action":"configure_observed_training"}))
+        },
+        Edit::SetTrainingParameter { group, name, value } => {
+            if !matches!(group.as_str(),"optimizer" | "scheduler")
+                || (!value.is_number() && !value.is_boolean()) {
+                return Err("训练设置只接受现有优化器或调度器的数值及布尔参数。".into());
+            }
+            let value_slot = graph.get_mut("training").and_then(|training| training.get_mut(&group))
+                .and_then(|configured| configured["params"].get_mut(&name))
+                .ok_or("找不到已声明的训练参数。")?;
+            if value_slot.is_boolean()!=value.is_boolean() || value_slot.is_number()!=value.is_number() {
+                return Err("试验训练参数必须保持原有类型。".into());
+            }
+            *value_slot = value;
+            Ok(json!({"action":"set_training_parameter","group":group,"field":name}))
         },
         Edit::SetParameter { definition, name, value } => {
             if !python_identifier(&name) { return Err("参数名必须是 Python 标识符。".into()); }

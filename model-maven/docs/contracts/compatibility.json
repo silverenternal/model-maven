@@ -170,6 +170,7 @@
     "environment.library_inventory",
     "environment.library_probe",
     "environment.operator_catalog_v1",
+    "environment.optimizer_catalog_v1",
     "environment.setup",
     "environment.torch_layer_catalog_v1",
     "environment.wheelhouse",
@@ -279,7 +280,8 @@
     "environment_library_probe": [
       "environment.library_probe",
       "environment.torch_layer_catalog_v1",
-      "environment.operator_catalog_v1"
+      "environment.operator_catalog_v1",
+      "environment.optimizer_catalog_v1"
     ],
     "environment_lock": [],
     "environment_setup": [

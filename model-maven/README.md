@@ -4,11 +4,21 @@
 
 Model-Maven is an early engineering preview for building and inspecting models in a Neovim workspace backed by a Rust CLI. You can start from your own Python model, inspect a real batch, edit the source or supported Layers, and run supported training workflows. Python, model libraries and the runtime environment remain your choice.
 
-The currently published npm `0.1.0` predates the unified workspace described below. The current workspace is available from source or as a locally built private Linux x64 preview; it is not yet a new public npm release. See the [release compatibility notes](docs/release/compatibility.md) for the actual scope.
-
-The [shared roadmap](todo.json) tracks the CLI backend and its companion TUI, including new model creation and integration milestones. Use `m-model doctor` for the capabilities of your installed binary.
+The [0.2.0-alpha.2 GitHub release](https://github.com/silverenternal/model-maven/releases/tag/v0.2.0-alpha.2) provides the native CLI, Web workbench and companion terminal launcher. Follow the platform-specific installation instructions on the release page. Run `m-model web` to design a model in the browser or `m-model mcp codex` to connect an installed Codex CLI to the current project.
 
 For a task-oriented walkthrough, start with the [CLI guide](docs/cli-guide.md). The [user-study protocol](docs/cli-user-study.md) is preparation material only; no real-participant comparison has been completed.
+
+## Open the local Web workbench
+
+Use a current source build of `m-model` and run this from a model project.
+
+```sh
+m-model web
+```
+
+The executable contains the Web assets. The browser connects to the local process, and design, data, decisions, checks, runs and delivery share the project's Rust workspace. Use `m-model web --project /path/to/project --no-open` to copy the launch link into a browser. Use `m-model web --task <id>` or **Continue in browser** in a terminal modeling task to reopen that task. The terminal can reopen the shared graph and validated batch from the same project directory. Keep the launch link local.
+
+Runtime settings let you select an existing Python environment and explicitly inspect a module or run a bounded Gymnasium evaluation. A scoped NewEra client can be selected with `MODEL_MAVEN_NEWERA_CONFIG`. Web assets are built from `web/` with `npm ci --prefix web` and `npm --prefix web run build` when editing the interface.
 
 ## Start the unified workspace from source
 
@@ -55,6 +65,119 @@ In the workspace, the trial and training mode picker places the current project'
 For an existing Python model, connect its model factory and a representative input in the workspace panel. The main buffer is available for editing source and adapters. Choose your Python environment before running a forward observation and review the execution confirmation.
 
 To open the same workspace inside an existing Neovim or LazyVim session, add the companion checkout as a local plugin and run `:ModelMaven`. The [workspace guide](https://github.com/silverenternal/model-maven-tui/blob/main/docs/unified-workspace-guide.md) explains configuration, navigation and exit; the [existing-project guide](docs/existing-project-adaptation.md) covers adapters and runtime paths. If you have built the private packaged preview locally, installation instructions are in its `dist/local-preview/README.md`.
+
+
+### AI assistance on the graph canvas
+
+Build both the CLI and TUI from source and use an installed Codex CLI that supports `app-server`. Open **AI collaboration** from the empty canvas or the **Design** toolbar. This menu reports missing prerequisites, offers a Codex login check, and lets you pause or enable AI for the current workspace. Use **Ask AI** from a node menu or **Ask AI about this connection** from a wire. **Load installed operators** reads constructor signatures in the selected Python environment after the usual confirmation.
+
+**Review what will be sent** shows the selected node or wire, port contracts, permitted parameters, and available tools for the request. The prompt and this context go to the endpoint configured in Codex. Project source, absolute project paths, input rows and model weights are excluded from the canvas context. Review identifiers and column names before sending. The assistant proposes changes. Use **Apply to draft** to apply, **Adjust value** to replan, or the normal canvas undo to revert. To verify, choose **Replay captured input** when available. A batch run and a draft plan report separate results.
+
+The **AI collaboration** menu lets you start a **New conversation** and inspect or continue a live conversation from **Conversation history**. Each turn reads a fresh selection snapshot. History is kept in memory for the open workspace. An interrupted or disconnected conversation remains readable while the workspace stays open. A batch proposal shows the affected nodes, connections, parameters, and shared call sites together. Confirm once to apply the batch as a single undo step.
+
+After a failed canvas forward, choose **Diagnose and test a repair**. Review the measured operands, affected calls and sources. **Trial** asks for authorization to replay the original captured input in a fresh worker with newly initialized weights. A passing receipt enables **Apply to draft**. Adjusting the proposal requires a new trial. Applying the repair uses the normal canvas undo history.
+
+From the whole-canvas AI menu, choose **Build from a CSV with AI**. Select a CSV and authorize discovery of the installed optimizers and layers. The proposal uses the selected header, discovered factories and manually marked ports. Review and adjust the field mappings, losses, optimizer, constructor parameters and proposed rules. **Validate** previews the batch, runs a forward pass and executes one managed training update with temporary weights. The reviewed result reports the applicable draft rule coverage. Use **Save** and **Generate** when the verified draft is ready.
+
+Codex inherits the environment of the terminal or Neovim process. If your desktop uses a proxy, provide its configured URL through `HTTPS_PROXY` in the process that launches Model-Maven or Neovim.
+
+Set `MODEL_MAVEN_CODEX` to use a different Codex executable. Use `MODEL_MAVEN_AI=0` to disable the built-in provider for a standalone session. In Neovim, use `require('model_maven').setup({ ai = { codex = '/path/to/codex' } })` or set `ai = false`. Manual editing and the project-scoped external API are available independently of the built-in provider.
+
+### Connect an external agent
+
+From a model project, run `m-model mcp codex` to open Codex with the local Model Maven MCP server for that session. Ask Codex to inspect the graph using `maven_snapshot`. Use `--project DIRECTORY` to select a different project or `--grant ID` for an existing task grant. Arguments after `--` go to Codex, for example `m-model mcp codex -- exec "Inspect the model using maven_snapshot"`. The Web workbench's **Workspace → Connect Codex** also provides the project-specific configuration for an existing Codex installation.
+
+Run `m-model mcp serve --project /path/to/project` for a read-only stdio connection. Use `m-model agent describe` to discover the same JSON tool contract from the shell. In the Web workbench, save a modeling task and open **External agent access** to issue a short-lived grant and copy the MCP or Codex configuration. In the shared terminal canvas, press `Space m a` for the same task and proposal.
+
+The [Agent API contract](docs/contracts/agent-api-v1.md) covers project permissions, reusable evidence receipts, training, and revocation.
+
+### Optional NewEra repair evidence
+
+Start NewEra's local governance HTTP service with a scoped snapshot and its approved indexes. Use a scope whose excerpts you can share with your configured Codex endpoint. Model-Maven sends NewEra a bounded query built from the failing operator, measured operand shapes and the PyTorch version when available. Configuration, token paths, the conversation, source code, and batch values are excluded from the query.
+
+An existing connection file uses this format.
+
+```json
+{
+  "endpoint": "http://127.0.0.1:8765",
+  "token_file": "/absolute/private/path/to/newera-token",
+  "expected_snapshot_id": "<snapshot_id from the configured NewEra snapshot>",
+  "timeout_seconds": 25
+}
+```
+
+Open **AI collaboration → NewEra** to enter the connection details or select an existing JSON file. Provide the path to NewEra's owner-only token file. **Test NewEra connection** sends a fixed sample query and verifies authorization and the pinned snapshot through the same query and read endpoints used for repairs. It accepts an empty hit list and displays connection and authorization errors in the menu. Workspace preferences are saved in the local Neovim state directory.
+
+For launcher defaults use `MODEL_MAVEN_NEWERA_CONFIG` or the Neovim option `ai = { newera_config = '/absolute/path/to/config.json' }`. Set that option to `false` to disable NewEra regardless of workspace preferences.
+
+Choose **Diagnose and test a repair** on a failed forward. The lookup submits a query against the pinned snapshot and reads its published result through NewEra's authorization checks. Use **s** in the reply to inspect sources. Batch review retains the source references for that turn. A missing, busy or unauthorized service leaves the measured graph available for repair. The client accepts local loopback HTTP, with a 1–45 second query-and-read timeout. Configure NewEra's snapshot, index and GPU separately.
+
+For a design question, select an input, output or component and choose **Suggest using project conventions** in its AI menu. This searches the authorized snapshot using the selected contract and exposes the publication's source records and version in the proposal review. For conflicting references, specify the convention to follow in a follow-up request. The editor can proceed with an explicit choice if no evidence is available.
+
+### Model design with project evidence
+
+In **Build from a CSV with AI**, choose a CSV and discover the runtime
+components. Choose **Include a custom loss module** to inspect the actual
+callables from that module. A project objective can use an observed callable
+with two positional inputs and declared numeric or boolean parameters.
+Describe the desired model and select the permitted NewEra sources. The
+builder can propose fresh input and output ports on an empty canvas. In the
+review, mark the output, adjust its settings and run one temporary update
+before applying the change. Supported evidence is visible in the affected
+block's **Show project evidence** action and is rechecked before reuse.
+
+A NewEra client config can define up to four design categories using
+`design_sources`. Each entry has a display `label`, a `topic` of
+`project`, `inputs`, `components` or `training`, and an optional exact
+`source_family`, array of stable `record_ids`, or exact `source_revisions`
+from that published snapshot.
+An empty list uses the authorized snapshot. NewEra verifies the quoted spans
+against stored records. Code expansion uses NewEra's Python fragment and
+optionally code-graph endpoints. Set `code_graph_name` to the scoped graph
+published by NewEra to enable graph relationships.
+
+In the canvas, open **AI collaboration → Start a modeling task**. Use
+**Plan with AI** to review the steps and **Approve temporary checks** to
+set a check budget. The task can capture an input, test candidates and read
+their receipts within that approval. **Temporary checks and receipts** and
+**Evidence searches** show work in progress. After reopening the project,
+use **Resume pending review** to return to the candidate you were inspecting.
+Use **Review delivery** to save the reviewed graph, generated Python and
+project binding together.
+
+For a custom loss with no mutable state outside the model, the author can
+declare `custom_loss.MODEL_MAVEN_STATELESS = True` so a generated graph
+training step can resume with that loss. Checkpointable model parameters and
+buffers are saved through the model's state dictionary.
+
+Select a branch or output, open **AI collaboration**, and choose
+**Compare two designs with AI**. Capture the current batch if needed.
+Compare actual output shapes, parameter counts and failures on the same inputs.
+When managed training and loss targets are configured, **Try one update each**
+also checks matched target digests, finite loss and draft supervision.
+Each candidate uses freshly initialized weights. Matching seeds keep the
+initialization policy comparable across architectures. The editor applies only
+a verified candidate that still matches the draft and captured batch.
+
+### Project experiences in NewEra
+
+Use **Save experience** on a candidate's actual trial result to review
+the bounded record before publishing it. For a NewEra installation with
+write access to a dedicated local audit scope, add an `experience_writer`
+object to the workspace's private NewEra config with the absolute `python`
+path for the NewEra environment, the absolute active `snapshot_file`,
+the authorized `dataset_id`, and an HTTPS `source_url` for the project.
+Launch Model-Maven with the same NewEra runtime mounts as the read service.
+The writer uses the installed NewEra package to ingest, index and revoke
+records. It updates the pin in this client config and the matching service
+snapshot. Use one writer config per writable scope. If publication is
+interrupted, retry the original action to reconcile its receipt.
+
+Use **Manage project experiences** in the NewEra settings to view publication
+status or withdraw a record. In a graph with an observed runtime, use
+**Find verified project experience** from a node or failure. Results include
+the original evidence strength and only match the recorded topology and
+PyTorch version. Apply a proposed change after replaying the current batch.
 
 ## CLI quick start
 

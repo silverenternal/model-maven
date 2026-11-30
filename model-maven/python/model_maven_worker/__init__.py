@@ -5,6 +5,7 @@ There is deliberately no training base class, Dataset requirement or eval().
 """
 
 import json
+from inspect import getsourcefile
 import os
 from pathlib import Path
 import sys
@@ -1371,7 +1372,15 @@ def dispatch(request):
         if not isinstance(source, str) or len(source.encode("utf-8")) > 4 * 1024 * 1024 \
                 or hashlib.sha256(source.encode("utf-8")).hexdigest() != expected_source:
             raise UserError("GRAPH_DRAFT_SOURCE_INVALID", "图草稿源码缺失、过大或摘要不匹配。")
-        if not isinstance(expected_input, str) or len(expected_input) != 64 or any(c not in "0123456789abcdef" for c in expected_input) \
+        draft_trial = request.get("draft_trial")
+        if draft_trial is not None:
+            if not isinstance(request.get("batch"), str):
+                raise UserError("GRAPH_DRAFT_INPUT_REQUIRED", "草稿短训需要已声明的批次工厂。")
+        elif request.get("capture_input_to") is not None:
+            if not isinstance(request["capture_input_to"], str) or not isinstance(request.get("batch"), str) \
+                    or expected_input is not None or request.get("replay_input_from") is not None:
+                raise UserError("GRAPH_DRAFT_INPUT_REQUIRED", "草稿批次试跑需要批次工厂和捕获路径。")
+        elif not isinstance(expected_input, str) or len(expected_input) != 64 or any(c not in "0123456789abcdef" for c in expected_input) \
                 or not isinstance(request.get("replay_input_from"), str):
             raise UserError("GRAPH_DRAFT_INPUT_REQUIRED", "草稿预览需要可重放的已捕获输入及其摘要。")
         project_root = str(Path(request["project_root"]).resolve())
@@ -1384,6 +1393,97 @@ def dispatch(request):
         module = types.ModuleType(module_name)
         module.__file__ = "<model-maven-graph-draft>"
         sys.modules[module_name] = module
+        contract_plan = request.get("draft_contract_review")
+        contract_events = {}
+        observed_graph_nodes = {}
+        observed_graph_shapes = {}
+        factory_sources = {}
+
+        def record_factory(reference, factory):
+            if reference in factory_sources or len(factory_sources) >= 32:
+                return
+            try:
+                origin = getsourcefile(factory)
+                if not origin:
+                    return
+                path = Path(origin).resolve(strict=True)
+                relative = path.relative_to(project_root).as_posix()
+                if path.suffix != ".py" or not path.is_file():
+                    return
+                with path.open("rb") as source:
+                    contents = source.read(8 * 1024 * 1024 + 1)
+                if len(contents) <= 8 * 1024 * 1024:
+                    factory_sources[reference] = {"path": relative, "sha256": hashlib.sha256(contents).hexdigest()}
+                    from inspect import getsourcelines
+                    try:
+                        _, line = getsourcelines(factory)
+                        factory_sources[reference]["line"] = line
+                    except (OSError, TypeError):
+                        pass
+            except (OSError, RuntimeError, TypeError, ValueError):
+                return
+
+        def record_contract(event):
+            previous = contract_events.get(event["id"])
+            if previous is None or previous["status"] != "violated":
+                contract_events[event["id"]] = event
+
+        def enforce_behavior(model, report):
+            from .train.invariance import evaluate_padding_invariance
+
+            for check in contract_plan or ():
+                if check.get("phase") != "captured_forward":
+                    continue
+                try:
+                    observed = evaluate_padding_invariance(torch, model, request, spec=check["runtime_check"], observed=report)
+                    status = observed["status"]
+                except UserError as error:
+                    observed = {"status": "unmeasured", "code": error.code}
+                    status = "pending"
+                record_contract({"id": check["id"], "status": status, "actual": observed})
+                if check["mode"] == "required" and status != "passed":
+                    report["optimizer_updates"] = 0
+                    raise UserError(
+                        "GRAPH_BEHAVIOR_CONTRACT_VIOLATED" if status == "violated" else "GRAPH_BEHAVIOR_CONTRACT_UNMEASURED",
+                        f"运行保护条件 {check['id']} 未通过。",
+                        data=report,
+                    )
+
+        def describe_draft(data):
+            data.update(
+                draft_source_sha256=expected_source,
+                draft_graph_sha256=request.get("draft_graph_sha256"),
+                preview_scope="fresh-worker-graph-draft",
+                weights_loaded=diagnostic_origin is not None,
+                initialization_seed_decimal=str(request["seed"]) if request.get("seed") is not None else None,
+                parameter_count=parameter_count,
+                runtime={
+                    "python_executable": sys.executable,
+                    "python_version": sys.version.split()[0],
+                    "pytorch_version": torch.__version__,
+                    "project_import_roots": request.get("runtime", {}).get("project_import_roots"),
+                    "probe_device": request.get("_probe_device_report"),
+                },
+            )
+            data["observed_graph_nodes"] = list(observed_graph_nodes)
+            if observed_graph_shapes:
+                data["graph_port_shapes"] = dict(observed_graph_shapes)
+            data["observed_factories"] = factory_sources
+            if diagnostic_origin is not None:
+                data["diagnostic_origin"] = diagnostic_origin
+            if isinstance(contract_plan, list):
+                data["contract_review"] = [
+                    {**item, **contract_events.get(item["id"], {})} for item in contract_plan
+                ]
+                violation = next((item for item in data["contract_review"]
+                                  if item["status"] == "violated" and item["mode"] == "required"), None)
+                if violation:
+                    data["possible_node_id"] = violation["node_id"]
+                    data["possible_port"] = violation["port"]
+                    data["location_scope"] = "confirmed_graph_contract"
+
+        parameter_count = None
+        diagnostic_origin = None
         try:
             seed = request.get("seed")
             if seed is not None:
@@ -1392,9 +1492,49 @@ def dispatch(request):
                 random.seed(seed)
                 torch.manual_seed(seed)
             exec(compile(source, module.__file__, "exec"), module.__dict__)
-            model = module.model()
+            module._model_maven_factory_trace = record_factory
+            try:
+                model = module.model()
+            except (ImportError, AttributeError) as error:
+                for frame, line in traceback.walk_tb(error.__traceback__):
+                    if frame.f_code.co_filename != module.__file__ or frame.f_code.co_name != "_make_component":
+                        continue
+                    reference = frame.f_locals.get("reference")
+                    if isinstance(reference, str):
+                        raise UserError(
+                            "GRAPH_DRAFT_FACTORY_UNAVAILABLE",
+                            f"当前环境无法加载组件 {reference}：{type(error).__name__}: {error}",
+                            "检查组件的模块路径、导出名称和运行时环境。",
+                            data={"factory_reference": reference, "draft_factory_line": line},
+                        ) from error
+                raise
             if not isinstance(model, torch.nn.Module):
                 raise UserError("GRAPH_DRAFT_MODEL_INVALID", "草稿工厂没有返回 torch.nn.Module。")
+            if request.get("draft_diagnostic_checkpoint") is not None:
+                from .train.draft import load_diagnostic_weights
+
+                diagnostic_origin = load_diagnostic_weights(torch, model, request)
+            def remember_graph_node(node):
+                observed_graph_nodes.setdefault(node, None)
+                if draft_trial is not None:
+                    return
+                caller = sys._getframe(1)
+                values = caller.f_locals.get("values", {})
+                shapes = {}
+                for key, value in reversed(values.items()):
+                    if key[0] != node:
+                        break
+                    if type(value) in (torch.Tensor, torch.nn.Parameter):
+                        shapes[key[1]] = list(value.shape)
+                if shapes:
+                    observed_graph_shapes[node] = shapes
+
+            model._model_maven_graph_trace = remember_graph_node
+            if isinstance(contract_plan, list):
+                model._model_maven_contract_event = record_contract
+            parameters = list(model.parameters())
+            if not any(isinstance(value, torch.nn.parameter.UninitializedParameter) for value in parameters):
+                parameter_count = sum(value.numel() for value in parameters)
             requested_device = request.get("probe_device")
             if requested_device is not None:
                 if not isinstance(requested_device, str) or not requested_device or len(requested_device) > 128:
@@ -1409,26 +1549,74 @@ def dispatch(request):
                 request["_probe_device_report"] = selection.report()
             request["model"] = module_name + ":model"
             request["_disable_evidence_cache"] = True
+            if draft_trial is not None:
+                from .train.draft import evaluate_heldout, prepare_captured_training, run_draft_trial
+
+                targets = None
+                if request.get("replay_input_from") is not None:
+                    targets = prepare_captured_training(torch, module, request, make_batch, entrypoint)
+                try:
+                    preflight = probe(model, dict(request))
+                except UserError as error:
+                    if targets is not None:
+                        error.data["training_targets"] = targets
+                    raise
+                enforce_behavior(model, preflight)
+                same_batch = {key: preflight.get(key) for key in ("batch_content", "batch_snapshot")}
+                try:
+                    result = run_draft_trial(torch, model, module_name, request, run_training_probe)
+                except UserError as error:
+                    if targets is not None:
+                        error.data.update(**same_batch, training_targets=targets)
+                    cause = error.__cause__
+                    if isinstance(cause, module.GraphObjectiveError):
+                        output = cause.output
+                        node = request.get("draft_output_nodes", {}).get(output) if isinstance(output, str) else None
+                        if node:
+                            error.data.update(possible_node_id=node, location_scope="confirmed_graph_objective",
+                                              objective_output=output, objective_target=cause.target)
+                    raise
+                if targets is not None:
+                    result.update(**same_batch, training_targets=targets)
+                result["preflight"] = {
+                    key: preflight.get(key) for key in ("forward_execution", "input_signature", "outputs")
+                }
+                if request.get("draft_eval_split"):
+                    try:
+                        result["heldout_evaluation"] = evaluate_heldout(torch, module, model, request, entrypoint)
+                    except UserError as error:
+                        error.data.update(result)
+                        raise
+                if isinstance(contract_plan, list) and any(
+                    item["status"] == "pending" and item["mode"] == "required"
+                    and item["id"] not in contract_events for item in contract_plan
+                ):
+                    raise UserError("GRAPH_CONTRACT_UNOBSERVED", "托管试跑没有覆盖全部必需图契约。", data=result)
+                describe_draft(result)
+                return result
             result = probe(model, request)
-            result["draft_source_sha256"] = expected_source
-            result["draft_graph_sha256"] = request.get("draft_graph_sha256")
-            result["preview_scope"] = "fresh-worker-graph-draft"
-            result["weights_loaded"] = False
-            result["runtime"] = {"python_executable": sys.executable, "python_version": sys.version.split()[0],
-                                 "pytorch_version": torch.__version__, "project_import_roots": request.get("runtime", {}).get("project_import_roots"),
-                                 "probe_device": request.get("_probe_device_report")}
+            enforce_behavior(model, result)
+            if request.get("draft_invariance") is not None:
+                from .train.invariance import evaluate_padding_invariance
+
+                invariance = evaluate_padding_invariance(torch, model, request)
+                result["invariance"] = invariance
+                if invariance["status"] != "passed":
+                    raise UserError(
+                        "GRAPH_INVARIANCE_VIOLATED",
+                        "已保护的输出随掩码外的填充值变化。",
+                        data=result,
+                    )
+            describe_draft(result)
             return result
         except UserError as error:
-            error.data["draft_source_sha256"] = expected_source
-            error.data["draft_graph_sha256"] = request.get("draft_graph_sha256")
-            error.data["preview_scope"] = "fresh-worker-graph-draft"
-            error.data["weights_loaded"] = False
+            describe_draft(error.data)
             if error.code == "FORWARD_FAILED" and error.__cause__ is not None:
-                frames = traceback.extract_tb(error.__cause__.__traceback__)
-                lines = [frame.lineno for frame in frames
-                         if frame.filename == module.__file__ and frame.name == "forward"]
-                if lines:
-                    error.data["draft_forward_line"] = lines[-1]
+                from .model.probe import _graph_frame_port_shapes
+                for frame, line in traceback.walk_tb(error.__cause__.__traceback__):
+                    if frame.f_code.co_filename == module.__file__ and frame.f_code.co_name == "forward":
+                        error.data["draft_forward_line"] = line
+                        error.data["graph_port_shapes"] = _graph_frame_port_shapes(frame, torch)
             raise
         finally:
             sys.modules.pop(module_name, None)

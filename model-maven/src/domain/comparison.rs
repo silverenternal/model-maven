@@ -141,7 +141,7 @@ fn compare_data(left: &Value, right: &Value) -> Value {
         );
     } else {
         result["reason"] = json!(
-            "Data settings or declarations are incomplete; actual data contents were not independently compared."
+            "Partial data settings or declarations do not establish identical data contents."
         );
     }
     result
@@ -499,6 +499,41 @@ fn compare_observed_forwards(left: &Value, right: &Value) -> Value {
     })
 }
 
+// Keep the compact comparison useful for old records as well as new runs.
+// Missing observations stay null, especially when a rule was declared but never executed.
+fn recorded_outcome(run: &Value) -> Value {
+    let report = &run["report"];
+    let data = &report["data"];
+    let supervision = &data["supervision"];
+    let rules = supervision["rules"].as_array().map(|entries| {
+        entries.iter().map(|rule| json!({
+            "rule_id":rule["rule_id"], "module_path":rule["module_path"], "port":rule["port"],
+            "steps_observed":rule["steps_observed"], "violation_count":rule["violation_count"],
+            "element_count":rule["element_count"], "unmeasured_calls":rule["unmeasured_calls"]
+        })).collect::<Vec<_>>()
+    });
+    let failure = if data["cause_code"] == "SUPERVISION_REQUIRE_FAILED" {
+        Some(&data["cause_data"])
+    } else if report["diagnostics"].as_array().is_some_and(|items| {
+        items.iter().any(|diagnostic| diagnostic["code"] == "SUPERVISION_REQUIRE_FAILED")
+    }) {
+        Some(data)
+    } else {
+        None
+    };
+    json!({
+        "name":run["record"]["name"], "started_at_ms":run["record"]["started_at_ms"],
+        "operation":report["operation"], "status":report["status"],
+        "completed_steps":data["completed_steps"], "requested_steps":data["requested_steps"],
+        "last_loss":data["last_loss"], "mean_losses":data["mean_losses"],
+        "source_changed_during_run":data["source_changed_during_run"],
+        "supervision":{"status":supervision["status"], "rules":rules, "required_rule_failure":failure.map(|rule| json!({
+            "rule_id":rule["rule_id"], "module_path":rule["module_path"], "port":rule["port"],
+            "violation_count":rule["violation_count"], "element_count":rule["element_count"]
+        }))}
+    })
+}
+
 /// Compare persisted run evidence without rerunning work or inferring causality.
 pub fn compare_runs(left: &Value, right: &Value) -> Value {
     let left_inputs = &left["inputs"];
@@ -634,6 +669,7 @@ pub fn compare_runs(left: &Value, right: &Value) -> Value {
         "causal_attribution": false,
         "left_run_id": left["record"]["id"],
         "right_run_id": right["record"]["id"],
+        "recorded_outcomes": {"left":recorded_outcome(left), "right":recorded_outcome(right)},
         "protocol": {
             "left": left_report["protocol_version"],
             "right": right_report["protocol_version"],

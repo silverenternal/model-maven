@@ -584,6 +584,9 @@ fn preview<B: Backend>(
     report.data["transform_observations"] = transform_observations;
     if report.status == "success" {
         report.data["structure_summaries"] = worker_report.data["structure_summaries"].clone();
+        if let Some(fields) = worker_report.data.get("batch_fields").filter(|value| value.is_object()) {
+            report.data["batch_fields"] = fields.clone();
+        }
     }
     report
 }

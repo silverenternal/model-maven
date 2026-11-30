@@ -26,7 +26,7 @@ OPERATION_FEATURES = {
     "inspect": ("model.inspect", "model.runtime_rng_v1"),
     "layers": ("model.inspect",),
     "probe": ("model.forward_probe", "data.dataset_probe", "model.contract_port_paths_v2", "model.contract_identity_v1", "model.contract_preload_v1", "model.probe_device_v1", "model.runtime_rng_v1", "data.runtime_sampling_seed_v1"),
-    "graph_draft_probe": ("model.forward_probe", "data.dataset_probe", "graph.draft_replay_v1"),
+    "graph_draft_probe": ("model.forward_probe", "data.dataset_probe", "graph.draft_replay_v1", "graph.draft_batch_v1", "graph.draft_trial_one_v1", "graph.draft_checkpoint_diagnostic_v1"),
     "semantic_mark": ("model.forward_probe", "data.dataset_probe", "model.semantic_marks", "model.semantic_anchor_guard", "model.semantic_external_source_v1", "supervision.port_path_v2", "supervision.root_mark_v1", "model.semantic_device_v1", "data.runtime_sampling_seed_v1"),
     "semantic_supervise": (
         "model.forward_probe",
@@ -85,7 +85,7 @@ OPERATION_FEATURES = {
     "environment_configure": ("environment.setup",),
     "environment_check": (),
     "environment_library_inventory": ("environment.library_inventory",),
-    "environment_library_probe": ("environment.library_probe", "environment.torch_layer_catalog_v1", "environment.operator_catalog_v1"),
+    "environment_library_probe": ("environment.library_probe", "environment.torch_layer_catalog_v1", "environment.operator_catalog_v1", "environment.optimizer_catalog_v1", "environment.scheduler_catalog_v1"),
     "environment_devices": ("environment.device_inventory_v1",),
     "environment_wheelhouse_archive": ("environment.wheelhouse",),
     "environment_wheelhouse_check": ("environment.wheelhouse",),

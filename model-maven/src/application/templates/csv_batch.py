@@ -114,6 +114,7 @@ def _scalar(value, dtype):
 
 
 class CsvBatch:
+    model_maven_partition_scheme = "csv-row-index-sha256-v1"
     """Cycles rows in file order; cursor and input fingerprint are checkpointed."""
     def __init__(self):
         self._cursor = 0
@@ -214,8 +215,8 @@ class CsvBatch:
             if not rows:
                 raise ValueError("CSV has no rows in the selected split" if split is not None else "CSV has no data rows")
             self._fingerprint = fingerprint
-            self._cache = (identity, config_bytes, rows)
-        cached_identity, cached_config, rows = self._cache
+            self._cache = (identity, config_bytes, rows, hashlib.sha256(raw).hexdigest())
+        cached_identity, cached_config, rows, raw_digest = self._cache
         if cached_identity != identity or cached_config != config_bytes:
             raise ValueError("CSV or batch mapping changed during this process; start a new run")
         selected = [rows[(self._cursor + index) % len(rows)] for index in range(batch_size)]
@@ -233,7 +234,10 @@ class CsvBatch:
         loss_inputs = ({} if targets is None else
                        {"targets": target_values} if named_targets else {"target": target_values["target"]})
         self._cursor = (self._cursor + batch_size) % len(rows)
-        return {"args": [], "kwargs": kwargs, "loss_inputs": loss_inputs}
+        return {"args": [], "kwargs": kwargs, "loss_inputs": loss_inputs, "metadata": {
+            "csv_partition": {"scheme": self.model_maven_partition_scheme, "corpus_sha256": raw_digest,
+                              "split": split, "rows": len(rows)},
+        }}
 
 
 batch = CsvBatch()

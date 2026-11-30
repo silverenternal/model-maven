@@ -920,7 +920,9 @@ def resume_managed_steps(additional_steps, *, checkpoint_directory=None, from_ch
                 or not isinstance(optimizer_identity, dict)
                 or optimizer_identity.get("factory") != optimizer_factory):
             raise ValueError("自定义优化器工厂、参数或 checkpoint 身份缺失、不匹配或已脱敏。")
-    elif inputs.get("optimizer_factory") is not None or optimizer_identity is not None:
+    elif inputs.get("optimizer_factory") is not None or (optimizer_identity is not None and not (
+            isinstance(optimizer_identity, dict) and optimizer_identity.get("factory") == "torch.optim:AdamW"
+            and isinstance(optimizer_identity.get("graph_parameter_groups"), dict))):
         raise ValueError("checkpoint 的优化器声明与运行记录不一致。")
     # New checkpoints pin the calling convention; older ones only allow an
     # explicitly recorded automatic binding and cannot prove it was used.
@@ -1393,6 +1395,10 @@ impl ArtifactExporter for FileArtifactExporter {
             &stage.join("restore_model.py"),
             python_restore_script().as_bytes(),
         )?;
+        write_file(
+            &stage.join("verify_inference.py"),
+            include_bytes!("export_inference.py"),
+        )?;
 
         let report = run.get("report").unwrap_or(&Value::Null);
         let runtime = report.get("data").and_then(|data| data.get("runtime"));
@@ -1435,6 +1441,7 @@ impl ArtifactExporter for FileArtifactExporter {
             "environment.json",
             "requirements.snapshot.txt",
             "model_maven_worker.py",
+            "verify_inference.py",
         ] {
             bundle_files.insert(relative.into(), json!(sha256(&stage.join(relative))?));
         }
@@ -1491,13 +1498,14 @@ impl ArtifactExporter for FileArtifactExporter {
             "runtime_paths":{"project_import_roots":import_roots,"import_roots_status":import_roots_status,"working_directory":working_directory},
             "source_origin":if snapshot_root.is_some() { "run_snapshot_with_component_manifest_fallback" } else { "current_project_verified_against_run" },
             "checkpoint":exported_checkpoint,
+            "inference":{"entrypoint":"verify_inference.py","contract":"inference/contract.json",
+                "sample_policy":"only_included_when_explicitly_selected","checkpoint":"artifacts/model-maven-checkpoint.pt"},
             "omitted_inputs":["datasets and non-Python files", "external model weights", "unregistered packages", "private index configuration", "OS-level shared libraries and accelerator drivers", "resolver-generated lockfile"]
         });
         write_json(&stage.join("manifest.json"), &manifest)?;
-        write_file(
-            &stage.join("README.md"),
-            export_readme(&manifest).as_bytes(),
-        )?;
+        let mut readme = export_readme(&manifest);
+        readme.push_str("\n## Replay inference\n\nIf the bundle includes an approved example in `inference/`, run `python verify_inference.py`. The report compares the restored model with the recorded input and output contracts and tolerances. Supply an explicitly shared Model-Maven snapshot with `--record SNAPSHOT --input-sha256 DIGEST` to record a new suite when one is absent.\n");
+        write_file(&stage.join("README.md"), readme.as_bytes())?;
         crate::adapters::sync_directory(stage)
             .map_err(|error| error.to_string())?;
 
@@ -1536,7 +1544,7 @@ impl ArtifactExporter for FileArtifactExporter {
         drop(staging);
 
         let file_count =
-            source_file_count + extension_file_count + 7 + usize::from(variant.is_some());
+            source_file_count + extension_file_count + 8 + usize::from(variant.is_some());
         Ok(json!({
             "path":target,
             "run_id":run["record"]["id"],

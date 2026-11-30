@@ -377,6 +377,10 @@ def load_training_checkpoint(torch_module, path, model, request, source_manifest
             isinstance(group, dict) and isinstance(group.get("metadata"), dict)
             and group["metadata"].get("optimizer") == "factory" for group in groups.values()
         )
+        if isinstance(engine, dict) and engine.get("scheduler") is not None:
+            raise UserError(
+                "RESUME_SCHEDULER_SOURCE_CHANGED", "调度器 checkpoint 需要原训练源码和环境才能恢复。"
+            )
         if request.get("optimizer_factory") is not None or custom_manual:
             raise UserError(
                 "RESUME_OPTIMIZER_SOURCE_CHANGED",

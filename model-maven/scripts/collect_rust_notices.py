@@ -8,6 +8,12 @@ import shutil
 import subprocess
 
 
+# The registry archives omit the workspace-level MIT license. Use the license
+# from the identical upstream commit recorded in each archive's VCS metadata.
+TOKITAI_CRATES = {"tokitai", "tokitai-core", "tokitai-macros", "tokitai-mcp-server"}
+TOKITAI_REVISION = "c24eafa277f5c74b1faa3751ef26890edab7fcb8"
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--cli-source", required=True, type=Path)
@@ -34,6 +40,11 @@ def main():
         if package.get("license_file"):
             candidates.append(root / package["license_file"])
         unique = sorted({path.resolve(strict=True) for path in candidates})
+        if not unique and name in TOKITAI_CRATES and version == "0.6.1" and package.get("license") == "MIT OR Apache-2.0":
+            vcs = json.loads((root / ".cargo_vcs_info.json").read_text(encoding="utf-8"))
+            if vcs.get("git", {}).get("sha1") == TOKITAI_REVISION:
+                root = args.cli_source.resolve() / "packaging" / "licenses" / f"tokitai-{version}"
+                unique = [(root / "LICENSE-MIT").resolve(strict=True)]
         if not unique or not package.get("license"):
             raise ValueError(f"license metadata or text missing for {name} {version}")
         target = output / "crates" / f"{name}-{version}"

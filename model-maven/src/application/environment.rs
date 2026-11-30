@@ -173,6 +173,10 @@ pub(super) fn handle<B: Backend>(
                 "device_inventory": operation == "environment_devices",
                 "layer_catalog": matches!(command, EnvironmentCommand::Probe { layer_catalog: true, .. }),
                 "operator_catalog": matches!(command, EnvironmentCommand::Probe { operator_catalog: true, .. }),
+                "scheduler_catalog": matches!(command, EnvironmentCommand::Probe { scheduler_catalog: true, .. }),
+                "scheduler_preview": match command { EnvironmentCommand::Probe { scheduler_preview, .. } => scheduler_preview.as_ref(), _ => None },
+                "rollout": match command { EnvironmentCommand::Probe { rollout, .. } => rollout.as_ref(), _ => None },
+                "optimizer_catalog": matches!(command, EnvironmentCommand::Probe { optimizer_catalog: true, .. }),
                 "check_runtime": matches!(
                     command,
                     EnvironmentCommand::Probe {

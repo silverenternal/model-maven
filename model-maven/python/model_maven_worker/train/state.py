@@ -34,6 +34,7 @@ class StepContext:
         self._metrics = {}
         self._sample_ids_report = None
         self._sample_ids_callback = None
+        self._routes = {}
 
     def log(self, name, value):
         if not isinstance(name, str) or not name or len(name) > 128:
@@ -49,6 +50,20 @@ class StepContext:
         self._sample_ids_report = sample_ids_report(sample_ids, stable)
         if self._sample_ids_callback is not None:
             self._sample_ids_callback(sample_ids, stable)
+
+    def observe_route(self, name, *, eligible, attempted, preserved, succeeded):
+        """Report nested counts for one observed route on this step's input batch."""
+        if (not isinstance(name, str) or not re.fullmatch(r"[A-Za-z0-9_.-]{1,64}", name)
+                or name in self._routes or len(self._routes) >= 16):
+            raise UserError("STEP_OBSERVATION_INVALID", "每步可记录最多 16 条名称不同的分支。")
+        counts = (eligible, attempted, preserved, succeeded)
+        if (any(type(count) is not int for count in counts)
+                or not 0 <= succeeded <= preserved <= attempted <= eligible <= 1_000_000):
+            raise UserError("STEP_OBSERVATION_INVALID", "分支计数须满足成功 ≤ 保留 ≤ 触发 ≤ 有资格。")
+        self._routes[name] = {
+            "eligible": eligible, "attempted": attempted, "preserved": preserved,
+            "succeeded": succeeded, "lost_after_selection": attempted - preserved,
+        }
 
 
 def sample_ids_report(sample_ids, stable=True):

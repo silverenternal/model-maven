@@ -293,6 +293,11 @@ const WORKER_ASSETS: &[WorkerAsset] = &[
         export_compatibility: false,
     },
     WorkerAsset {
+        path: "model_maven_worker/model/graph_metrics.py",
+        contents: include_str!("../../python/model_maven_worker/model/graph_metrics.py"),
+        export_compatibility: false,
+    },
+    WorkerAsset {
         path: "model_maven_worker/model/identity_links.py",
         contents: include_str!("../../python/model_maven_worker/model/identity_links.py"),
         export_compatibility: false,
@@ -323,6 +328,21 @@ const WORKER_ASSETS: &[WorkerAsset] = &[
         export_compatibility: false,
     },
     WorkerAsset {
+        path: "model_maven_worker/train/draft.py",
+        contents: include_str!("../../python/model_maven_worker/train/draft.py"),
+        export_compatibility: false,
+    },
+    WorkerAsset {
+        path: "model_maven_worker/train/mechanism.py",
+        contents: include_str!("../../python/model_maven_worker/train/mechanism.py"),
+        export_compatibility: false,
+    },
+    WorkerAsset {
+        path: "model_maven_worker/train/invariance.py",
+        contents: include_str!("../../python/model_maven_worker/train/invariance.py"),
+        export_compatibility: false,
+    },
+    WorkerAsset {
         path: "model_maven_worker/train/managed.py",
         contents: include_str!("../../python/model_maven_worker/train/managed.py"),
         export_compatibility: false,
@@ -330,6 +350,11 @@ const WORKER_ASSETS: &[WorkerAsset] = &[
     WorkerAsset {
         path: "model_maven_worker/train/optimizers.py",
         contents: include_str!("../../python/model_maven_worker/train/optimizers.py"),
+        export_compatibility: false,
+    },
+    WorkerAsset {
+        path: "model_maven_worker/train/schedulers.py",
+        contents: include_str!("../../python/model_maven_worker/train/schedulers.py"),
         export_compatibility: false,
     },
     WorkerAsset {

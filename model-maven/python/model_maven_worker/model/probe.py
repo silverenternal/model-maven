@@ -12,6 +12,7 @@ import sysconfig
 import threading
 import traceback
 import uuid
+from itertools import islice
 from pathlib import Path
 
 from ..protocol import UserError
@@ -35,6 +36,91 @@ from .shape import infer_with_fx_meta
 
 
 _MAX_BRANCH_FINGERPRINT_BYTES = 64 * 1024 * 1024
+
+
+def _target_observations(batch, torch_module):
+    """Describe the training targets supplied alongside this forward, without reading values."""
+    if type(batch) is not dict or type(batch.get("loss_inputs")) is not dict:
+        return {}
+    fields = batch["loss_inputs"]
+    targets = fields.get("targets", fields.get("target"))
+    items = targets.items() if isinstance(targets, dict) else (("$tensor", targets),)
+    result = {}
+    for name, tensor in islice(items, 64):
+        if (isinstance(name, str) and len(name) <= 128 and name.isprintable()
+                and (name != "$tensor" or not isinstance(targets, dict))
+                and type(tensor) is torch_module.Tensor):
+            try:
+                result[name] = {"shape": list(tensor.shape), "dtype": str(tensor.dtype)}
+            except (RuntimeError, TypeError, NotImplementedError):
+                # Nested or extension tensors may not expose a concrete shape.
+                continue
+    return result
+
+
+def _named_output_observations(output, torch_module):
+    """Capture aggregate evidence for exact-input replays without retaining predictions."""
+    if type(output) is dict:
+        fields = islice(output.items(), 32)
+    elif type(output) in (tuple, list):
+        fields = ((f"output_{index}", value) for index, value in enumerate(islice(output, 32), 1))
+    elif type(output) is torch_module.Tensor:
+        fields = (("output", output),)
+    else:
+        return {}
+    remaining = 4 * 1024 * 1024
+    result = {}
+    for name, value in fields:
+        if type(name) is not str or type(value) is not torch_module.Tensor:
+            continue
+        try:
+            size = value.numel() * value.element_size()
+            if size > remaining or value.layout != torch_module.strided or value.is_quantized or value.is_meta:
+                continue
+            remaining -= size
+            tensor = value.detach().resolve_conj().resolve_neg().to("cpu").contiguous()
+            digest = hashlib.sha256(tensor.reshape(-1).view(torch_module.uint8).numpy().tobytes()).hexdigest()
+            observation = {"bytes_sha256": digest, "shape": list(value.shape), "dtype": str(value.dtype)}
+            if tensor.is_floating_point() and tensor.numel():
+                mean = tensor.mean(dtype=torch_module.float64).item()
+                if math.isfinite(mean):
+                    observation["mean"] = mean
+            result[name] = observation
+        except (RuntimeError, TypeError, ValueError, NotImplementedError):
+            # Optional evidence must not change whether a completed forward succeeds.
+            continue
+    return result
+
+
+def _graph_frame_port_shapes(frame, torch_module):
+    """Read shape metadata from retained outputs in a generated GraphModel.forward."""
+    code = frame.f_code
+    graph_type = frame.f_globals.get("GraphModel")
+    if (code.co_name != "forward" or not isinstance(graph_type, type)
+            or getattr(vars(graph_type).get("forward"), "__code__", None) is not code):
+        return None
+    values = frame.f_locals.get("values")
+    if type(values) is not dict:
+        return None
+    ports = {}
+    # Keep the most recent ports for large graphs. Missing entries carry no
+    # observation; never substitute a declared or inferred shape here.
+    for index, key in enumerate(reversed(values)):
+        if index >= 512:
+            break
+        if (type(key) is not tuple or len(key) != 2
+                or not all(type(name) is str and 0 < len(name) <= 128 for name in key)):
+            continue
+        value = values[key]
+        if type(value) not in (torch_module.Tensor, torch_module.nn.Parameter):
+            continue
+        try:
+            shape = list(value.shape)
+        except (RuntimeError, TypeError, ValueError):
+            continue
+        if len(shape) <= 64 and all(type(dim) is int for dim in shape):
+            ports.setdefault(key[0], {})[key[1]] = shape
+    return ports
 
 
 def _declaration_digest(value):
@@ -464,6 +550,10 @@ def probe(
 ):
     replay_path = request.get("replay_input_from")
     capture_path = request.get("capture_input_to")
+    target_observations = {}
+    metric_specs = vars(type(model)).get("model_maven_metric_specs")
+    measure_metrics = isinstance(metric_specs, list) and bool(metric_specs)
+    metric_batch = None
     if replay_path is not None:
         if not isinstance(replay_path, str) or capture_path is not None:
             raise UserError("INPUT_SNAPSHOT_INVALID", "输入快照请求无效。")
@@ -473,7 +563,11 @@ def probe(
         except (OSError, input_snapshot.SnapshotError) as error:
             raise UserError("INPUT_SNAPSHOT_INVALID", "输入快照无法读取或无法通过内容校验。", "重新诊断并生成快照；没有执行候选前向。") from error
     else:
-        args, kwargs, _ = make_batch_fn(request, torch_module, resolve_entrypoint)
+        args, kwargs, batch = make_batch_fn(request, torch_module, resolve_entrypoint)
+        target_observations = _target_observations(batch, torch_module)
+        if measure_metrics and isinstance(batch, dict):
+            metric_batch = {"loss_inputs": batch.get("loss_inputs")}
+        del batch
     probe_id = "probe-" + uuid.uuid4().hex
     forward_id = "forward-" + uuid.uuid4().hex
     batch_id, batch_identity_stable = _batch_identity(request)
@@ -506,7 +600,7 @@ def probe(
         previous_data, _, previous_inventory = load_evidence_with_inventory(
             request.get("project_root", "."), previous_identity
         )
-    if evidence_identity is not None and not request.get("local_probe") and not request.get("_disable_evidence_cache") and request.get("expected_input_content") is None and capture_path is None and replay_path is None:
+    if evidence_identity is not None and not measure_metrics and not request.get("local_probe") and not request.get("_disable_evidence_cache") and request.get("expected_input_content") is None and capture_path is None and replay_path is None:
         cached_data, cache_key = load_evidence(request.get("project_root", "."), evidence_identity)
         if cached_data is not None:
             cached_data["historical_run_provenance"] = cached_data.get("run_provenance")
@@ -518,6 +612,7 @@ def probe(
             # This describes the input prepared for this request, not a new
             # forward execution; it was checked against the cache identity.
             cached_data["batch_content"] = batch_content
+            cached_data["target_observations"] = target_observations
             cached_data["coverage"] = (
                 "复用与源码、权重、组件、契约、稳定样本身份及输入内容匹配的历史元数据证据；"
                 "未执行本次前向，外部数据、环境变量及其他未记录状态仍可能改变结果。"
@@ -732,17 +827,23 @@ def probe(
                 failure_origin["declared_routes"] = origin["declared_routes"]
         project_frames = []
         project_root = Path(request.get("project_root", ".")).resolve()
-        for frame in traceback.extract_tb(error.__traceback__):
+        for frame, line in traceback.walk_tb(error.__traceback__):
+            filename = frame.f_code.co_filename
+            if filename == "<model-maven-graph-draft>":
+                continue
             try:
-                frame_path = Path(frame.filename).resolve()
+                frame_path = Path(filename).resolve()
                 relative = frame_path.relative_to(project_root)
             except (OSError, ValueError):
                 continue
             frame_record = {
                 "file": relative.as_posix(),
-                "line": frame.lineno,
-                "function": frame.name,
+                "line": line,
+                "function": frame.f_code.co_name,
             }
+            port_shapes = _graph_frame_port_shapes(frame, torch_module)
+            if port_shapes is not None:
+                frame_record["graph_port_shapes"] = port_shapes
             project_frames.append(frame_record)
         project_frames = project_frames[-16:]
         identities = {}
@@ -891,6 +992,12 @@ def probe(
         output_signature=output_signature,
     )
     result["input_sources"] = _input_source_compatibility(result["run_provenance"])
+    if measure_metrics and replay_path is None:
+        from .graph_metrics import graph_metric_batch
+        result["graph_metrics"] = graph_metric_batch(metric_specs, output, metric_batch, preview=True)
+    result["target_observations"] = target_observations
+    if replay_path is not None or capture_path is not None:
+        result["named_output_observations"] = _named_output_observations(output, torch_module)
     if contract is not None:
         result["shape_inference"] = shape_inference
         result["contract_report"] = check_contract(contract, input_tree, output_tree, observed_calls)

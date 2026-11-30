@@ -106,4 +106,4 @@ jobs:
           pattern: '*'
           path: release
           merge-multiple: true
-      - run: python model-maven/scripts/verify_npm_platforms.py release
+      - run: python model-maven/scripts/verify_npm_platforms.py release --verify-agent
