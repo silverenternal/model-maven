@@ -456,7 +456,7 @@ fn project_initialization_requires_matching_preview_and_explicit_confirmation() 
     use std::os::unix::fs::PermissionsExt;
     let directory = tempfile::tempdir().unwrap();
     let backend = directory.path().join("m-model");
-    std::fs::write(&backend, r##"#!/usr/bin/python3
+    std::fs::write(&backend, r##"#!/usr/bin/env python3
 import json, os, pathlib, sys
 args=sys.argv[3:]
 project=pathlib.Path.cwd()
@@ -653,7 +653,7 @@ fn timed_out_probe_stops_its_process_group_and_preserves_prior_report_as_stale()
     };
     let directory = tempfile::tempdir().unwrap();
     let backend = directory.path().join("m-model");
-    std::fs::write(&backend, r#"#!/usr/bin/python3
+    std::fs::write(&backend, r#"#!/usr/bin/env python3
 import json, os, pathlib, sys, time
 args=sys.argv[3:]
 def out(operation,status,data=None,diagnostics=None):
@@ -729,7 +729,7 @@ fn confirmed_project_save_is_not_interrupted_by_the_read_only_timeout() {
     };
     let directory = tempfile::tempdir().unwrap();
     let backend = directory.path().join("m-model");
-    std::fs::write(&backend, r#"#!/usr/bin/python3
+    std::fs::write(&backend, r#"#!/usr/bin/env python3
 import json,pathlib,sys,time
 args=sys.argv[3:]; path=pathlib.Path.cwd()/'.model-maven'/'project.json'
 def out(operation,status,data=None,diagnostics=None):
@@ -1487,7 +1487,7 @@ fn preview_uses_unique_inspected_alias_and_blocks_ambiguous_snapshots() {
     use std::os::unix::fs::PermissionsExt;
     let directory = tempfile::tempdir().unwrap();
     let backend = directory.path().join("m-model");
-    std::fs::write(&backend, r##"#!/usr/bin/python3
+    std::fs::write(&backend, r##"#!/usr/bin/env python3
 import json, os, sys
 args=sys.argv[3:]
 with open('calls.log','a') as log: log.write(' '.join(args)+'\n')
@@ -1572,7 +1572,7 @@ fn batch_factory_parameters_are_validated_and_carried_into_preview_without_leaki
     use std::os::unix::fs::PermissionsExt;
     let directory = tempfile::tempdir().unwrap();
     let backend = directory.path().join("m-model");
-    std::fs::write(&backend, r##"#!/usr/bin/python3
+    std::fs::write(&backend, r##"#!/usr/bin/env python3
 import json, sys
 args=sys.argv[3:]
 with open('calls.jsonl','a') as log: log.write(json.dumps(args)+'\n')
@@ -1664,7 +1664,7 @@ fn model_factory_parameters_follow_inspect_probe_preview_and_invalidate_old_cont
     use std::os::unix::fs::PermissionsExt;
     let directory = tempfile::tempdir().unwrap();
     let backend = directory.path().join("m-model");
-    std::fs::write(&backend, r##"#!/usr/bin/python3
+    std::fs::write(&backend, r##"#!/usr/bin/env python3
 import json, sys
 args=sys.argv[3:]
 with open('calls.jsonl','a') as log: log.write(json.dumps(args)+'\n')
@@ -1805,7 +1805,7 @@ fn forward_mode_is_retained_for_preview_and_isolates_diagnosis_comparisons() {
     use std::os::unix::fs::PermissionsExt;
     let directory = tempfile::tempdir().unwrap();
     let backend = directory.path().join("m-model");
-    std::fs::write(&backend, r##"#!/usr/bin/python3
+    std::fs::write(&backend, r##"#!/usr/bin/env python3
 import json, sys
 args=sys.argv[3:]
 with open('calls.jsonl','a') as log: log.write(json.dumps(args)+'\n')
@@ -1893,7 +1893,7 @@ fn mode_mismatch_blocks_old_diagnosis_and_flags_candidate_validation() {
     use std::os::unix::fs::PermissionsExt;
     let directory = tempfile::tempdir().unwrap();
     let backend = directory.path().join("m-model");
-    std::fs::write(&backend, r##"#!/usr/bin/python3
+    std::fs::write(&backend, r##"#!/usr/bin/env python3
 import json, sys
 args=sys.argv[3:]
 with open('calls.jsonl','a') as log: log.write(json.dumps(args)+'\n')

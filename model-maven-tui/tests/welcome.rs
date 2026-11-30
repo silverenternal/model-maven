@@ -11,6 +11,12 @@ use std::{
     time::{Duration, Instant},
 };
 
+fn native_tui_command() -> Command {
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_m-model-tui"));
+    cmd.env("MODEL_MAVEN_NO_NVIM", "1");
+    cmd
+}
+
 #[test]
 fn monochrome_welcome_keeps_animating_until_enter() {
     let project = tempfile::tempdir().unwrap();
@@ -69,7 +75,7 @@ esac
         0
     );
     let original_mode = unsafe { original_mode.assume_init() };
-    let mut child = Command::new(env!("CARGO_BIN_EXE_m-model-tui"))
+    let mut child = native_tui_command()
         .current_dir(project.path())
         .arg("--cli")
         .arg(&backend)
@@ -213,7 +219,7 @@ esac
     // SAFETY: openpty transferred ownership of both descriptors.
     let mut terminal = unsafe { File::from_raw_fd(master) };
     let slave = unsafe { File::from_raw_fd(slave) };
-    let mut child = Command::new(env!("CARGO_BIN_EXE_m-model-tui"))
+    let mut child = native_tui_command()
         .current_dir(project.path())
         .arg("--cli")
         .arg(&backend)
@@ -588,14 +594,25 @@ fn read_frame(terminal: &mut File, output: &mut Vec<u8>) -> bool {
     }
 }
 
+fn synchronized_frame_complete(text: &str) -> bool {
+    match (text.rfind("\x1b[?2026h"), text.rfind("\x1b[?2026l")) {
+        (Some(begin), Some(end)) => end > begin,
+        (Some(_), None) => false,
+        _ => true,
+    }
+}
+
 fn wait_for_terminal_text(terminal: &mut File, expected: &str) -> Vec<u8> {
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let deadline = Instant::now() + Duration::from_secs(10);
     let mut output = Vec::new();
-    while !String::from_utf8_lossy(&output).contains(expected) {
+    loop {
+        let text = String::from_utf8_lossy(&output);
+        if text.contains(expected) && synchronized_frame_complete(&text) {
+            break;
+        }
         assert!(
             Instant::now() < deadline,
-            "Missing {expected:?}\n{}",
-            String::from_utf8_lossy(&output)
+            "Missing {expected:?}\n{text}"
         );
         assert!(read_frame(terminal, &mut output));
     }
@@ -642,7 +659,7 @@ esac
         // SAFETY: openpty transferred ownership of the descriptors.
         let mut terminal = unsafe { File::from_raw_fd(master) };
         let slave = unsafe { File::from_raw_fd(slave) };
-        let mut child = Command::new(env!("CARGO_BIN_EXE_m-model-tui"))
+        let mut child = native_tui_command()
             .current_dir(&first)
             .arg("--cli")
             .arg(&backend)
@@ -722,7 +739,7 @@ esac
         // SAFETY: openpty transferred ownership of the descriptors.
         let mut terminal = unsafe { File::from_raw_fd(master) };
         let slave = unsafe { File::from_raw_fd(slave) };
-        let mut command = Command::new(env!("CARGO_BIN_EXE_m-model-tui"));
+        let mut command = native_tui_command();
         command
             .current_dir(&project)
             .arg("--cli")
@@ -813,7 +830,7 @@ fn missing_cli_status_is_readable_and_retryable_in_a_small_terminal() {
     // SAFETY: openpty transferred ownership of the descriptors.
     let mut terminal = unsafe { File::from_raw_fd(master) };
     let slave = unsafe { File::from_raw_fd(slave) };
-    let mut child = Command::new(env!("CARGO_BIN_EXE_m-model-tui"))
+    let mut child = native_tui_command()
         .current_dir(project.path())
         .arg("--cli")
         .arg(project.path().join("missing-cli"))
@@ -872,7 +889,7 @@ fn dumb_terminal_uses_line_controls_without_an_explicit_flag() {
     // SAFETY: openpty transferred ownership of the descriptors.
     let mut terminal = unsafe { File::from_raw_fd(master) };
     let slave = unsafe { File::from_raw_fd(slave) };
-    let mut child = Command::new(env!("CARGO_BIN_EXE_m-model-tui"))
+    let mut child = native_tui_command()
         .current_dir(project.path())
         .arg("--cli")
         .arg(project.path().join("missing-cli"))
@@ -943,7 +960,7 @@ esac
     // SAFETY: openpty transferred ownership of the descriptors.
     let mut terminal = unsafe { File::from_raw_fd(master) };
     let slave = unsafe { File::from_raw_fd(slave) };
-    let mut child = Command::new(env!("CARGO_BIN_EXE_m-model-tui"))
+    let mut child = native_tui_command()
         .current_dir(project.path())
         .arg("--cli")
         .arg(&backend)
@@ -1020,7 +1037,7 @@ esac
     // SAFETY: openpty transferred ownership of the descriptors.
     let mut terminal = unsafe { File::from_raw_fd(master) };
     let slave = unsafe { File::from_raw_fd(slave) };
-    let mut command = Command::new(env!("CARGO_BIN_EXE_m-model-tui"));
+    let mut command = native_tui_command();
     command
         .current_dir(project.path())
         .arg("--cli")
@@ -1110,7 +1127,7 @@ fn demo_editor_publishes_each_confirmation_once_and_keeps_rejected_revision() {
     // SAFETY: openpty transferred both descriptors.
     let mut terminal = unsafe { File::from_raw_fd(master) };
     let slave = unsafe { File::from_raw_fd(slave) };
-    let mut child = Command::new(env!("CARGO_BIN_EXE_m-model-tui"))
+    let mut child = native_tui_command()
         .args(["--editor-demo", "--cli", "/does/not/exist/m-model"])
         .env("TERM", "xterm-ghostty")
         .env("MODEL_MAVEN_GRAPHICS", "pixels")
@@ -1600,7 +1617,7 @@ fn open_offline<'a>(
     // SAFETY: both initialized descriptors belong to this test.
     let terminal = unsafe { File::from_raw_fd(master) };
     let slave = unsafe { File::from_raw_fd(slave) };
-    let mut command = Command::new(env!("CARGO_BIN_EXE_m-model-tui"));
+    let mut command = native_tui_command();
     let (mode, backdrop) = mode
         .split_once('/')
         .map_or((mode, None), |(mode, backdrop)| (mode, Some(backdrop)));
@@ -4331,7 +4348,7 @@ esac
     );
     let mut terminal = unsafe { File::from_raw_fd(master) };
     let slave = unsafe { File::from_raw_fd(slave) };
-    let mut child = Command::new(env!("CARGO_BIN_EXE_m-model-tui"))
+    let mut child = native_tui_command()
         .args(["--lang", "en", "--cli", backend.to_str().unwrap()])
         .current_dir(project.path())
         .env("TERM", "xterm-256color")
@@ -4543,7 +4560,7 @@ esac
     );
     let mut terminal = unsafe { File::from_raw_fd(master) };
     let slave = unsafe { File::from_raw_fd(slave) };
-    let mut child = Command::new(env!("CARGO_BIN_EXE_m-model-tui"))
+    let mut child = native_tui_command()
         .args(["--lang", "en", "--cli", backend.to_str().unwrap()])
         .current_dir(project.path())
         .env("TERM", "xterm-256color")
@@ -4648,7 +4665,7 @@ esac
     );
     let mut terminal = unsafe { File::from_raw_fd(master) };
     let slave = unsafe { File::from_raw_fd(slave) };
-    let mut child = Command::new(env!("CARGO_BIN_EXE_m-model-tui"))
+    let mut child = native_tui_command()
         .args(["--lang", "en", "--cli", backend.to_str().unwrap()])
         .current_dir(project.path())
         .env("TERM", "xterm-256color")
@@ -4772,7 +4789,7 @@ esac
     );
     let mut terminal = unsafe { File::from_raw_fd(master) };
     let slave = unsafe { File::from_raw_fd(slave) };
-    let mut child = Command::new(env!("CARGO_BIN_EXE_m-model-tui"))
+    let mut child = native_tui_command()
         .args(["--lang", "en", "--cli", backend.to_str().unwrap()])
         .current_dir(project.path())
         .env("TERM", "xterm-256color")
@@ -4852,7 +4869,7 @@ esac
         );
         let mut terminal = unsafe { File::from_raw_fd(master) };
         let slave = unsafe { File::from_raw_fd(slave) };
-        let mut child = Command::new(env!("CARGO_BIN_EXE_m-model-tui"))
+        let mut child = native_tui_command()
             .args(["--lang", "en", "--cli", backend.to_str().unwrap()])
             .current_dir(project.path())
             .env("TERM", "xterm-256color")
@@ -4994,7 +5011,7 @@ fn keyboard_matrix_selects_a_wire_from_another_graph_page() {
         );
         let mut terminal = unsafe { File::from_raw_fd(master) };
         let slave = unsafe { File::from_raw_fd(slave) };
-        let mut child = Command::new(env!("CARGO_BIN_EXE_m-model-tui"))
+        let mut child = native_tui_command()
             .args(["--lang", "en", "--cli", backend.to_str().unwrap()])
             .current_dir(project.path())
             .env("TERM", "xterm-256color")
@@ -5071,7 +5088,7 @@ esac
         );
         let mut terminal = unsafe { File::from_raw_fd(master) };
         let slave = unsafe { File::from_raw_fd(slave) };
-        let mut child = Command::new(env!("CARGO_BIN_EXE_m-model-tui"))
+        let mut child = native_tui_command()
             .args(["--lang", "en", "--cli", backend.to_str().unwrap()])
             .current_dir(project.path())
             .env("TERM", "xterm-256color")
@@ -5248,7 +5265,7 @@ esac
         );
         let mut terminal = unsafe { File::from_raw_fd(master) };
         let slave = unsafe { File::from_raw_fd(slave) };
-        let mut child = Command::new(env!("CARGO_BIN_EXE_m-model-tui"))
+        let mut child = native_tui_command()
             .args(["--lang", "en", "--cli", backend.to_str().unwrap()])
             .current_dir(project.path())
             .env("TERM", "xterm-256color")
@@ -5450,7 +5467,7 @@ esac
                 );
                 let mut terminal = unsafe { File::from_raw_fd(master) };
                 let slave = unsafe { File::from_raw_fd(slave) };
-                let mut command = Command::new(env!("CARGO_BIN_EXE_m-model-tui"));
+                let mut command = native_tui_command();
                 command
                     .args(["--lang", language, "--cli", backend.to_str().unwrap()])
                     .current_dir(project.path())

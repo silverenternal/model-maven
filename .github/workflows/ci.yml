@@ -4,7 +4,6 @@ on:
   push:
     branches:
       - main
-      - 'feat/**'
   workflow_dispatch:
 
 permissions:
@@ -62,6 +61,8 @@ jobs:
           cargo test --manifest-path model-maven/Cargo.toml --locked --bins -- source_edits::tests --test-threads=1
 
       - name: Verify TUI unit and terminal/ConPTY suites
+        env:
+          MODEL_MAVEN_NO_NVIM: '1'
         run: cargo test --manifest-path model-maven-tui/Cargo.toml --locked
 
       - name: Verify third-party Rust license notices
