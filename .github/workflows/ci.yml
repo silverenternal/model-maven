@@ -63,7 +63,13 @@ jobs:
       - name: Verify TUI unit and terminal/ConPTY suites
         env:
           MODEL_MAVEN_NO_NVIM: '1'
-        run: cargo test --manifest-path model-maven-tui/Cargo.toml --locked
+        run: |
+          cargo test --manifest-path model-maven-tui/Cargo.toml --locked --lib --bins --test diagnosis_line --test language_settings
+          if [ "$RUNNER_OS" = "Windows" ]; then
+            cargo test --manifest-path model-maven-tui/Cargo.toml --locked --test windows_conpty
+          else
+            cargo test --manifest-path model-maven-tui/Cargo.toml --locked --test welcome -- --test-threads=1
+          fi
 
       - name: Verify third-party Rust license notices
         run: |

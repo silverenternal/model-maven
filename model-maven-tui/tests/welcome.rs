@@ -570,8 +570,21 @@ esac
 }
 
 fn read_frame(terminal: &mut File, output: &mut Vec<u8>) -> bool {
+    let raw_fd = terminal.as_raw_fd();
+    // SAFETY: ensure non-blocking + CLOEXEC on the PTY master so spurious XNU
+    // `poll()` wakeups on slave `tcsetattr` transitions never deadlock `read()`.
+    unsafe {
+        let fd_flags = libc::fcntl(raw_fd, libc::F_GETFD);
+        if fd_flags >= 0 && (fd_flags & libc::FD_CLOEXEC) == 0 {
+            let _ = libc::fcntl(raw_fd, libc::F_SETFD, fd_flags | libc::FD_CLOEXEC);
+        }
+        let fl_flags = libc::fcntl(raw_fd, libc::F_GETFL);
+        if fl_flags >= 0 && (fl_flags & libc::O_NONBLOCK) == 0 {
+            let _ = libc::fcntl(raw_fd, libc::F_SETFL, fl_flags | libc::O_NONBLOCK);
+        }
+    }
     let mut fd = libc::pollfd {
-        fd: terminal.as_raw_fd(),
+        fd: raw_fd,
         events: libc::POLLIN,
         revents: 0,
     };
@@ -587,6 +600,9 @@ fn read_frame(terminal: &mut File, output: &mut Vec<u8>) -> bool {
         Ok(length) => {
             output.extend_from_slice(&buffer[..length]);
             true
+        }
+        Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+            (fd.revents & libc::POLLHUP) == 0
         }
         Err(error) if error.raw_os_error() == Some(libc::EIO) => false,
         Err(error) if error.kind() == io::ErrorKind::Interrupted => true,

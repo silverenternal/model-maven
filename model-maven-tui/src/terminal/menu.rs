@@ -341,13 +341,6 @@ where
     let terminal = Terminal::open()?;
     let _interrupt = interrupt::Guard::install();
     let _screen = Screen::open()?;
-    let stream = output();
-    let mut output = stream.lock();
-    let mut value = initial.to_owned();
-    let mut cursor = value.len();
-    let mut pending = Vec::new();
-    let mut last_frame = String::new();
-    let mut paste = false;
     struct PasteMode;
     impl Drop for PasteMode {
         fn drop(&mut self) {
@@ -356,9 +349,16 @@ where
             let _ = out.flush();
         }
     }
+    let _paste_mode = PasteMode;
+    let stream = output();
+    let mut output = stream.lock();
+    let mut value = initial.to_owned();
+    let mut cursor = value.len();
+    let mut pending = Vec::new();
+    let mut last_frame = String::new();
+    let mut paste = false;
     output.write_all(b"\x1b[?2004h")?;
     output.flush()?;
-    let _paste_mode = PasteMode;
     loop {
         if interrupt::take() {
             return Ok(Input::Quit);
