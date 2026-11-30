@@ -151,7 +151,7 @@ esac
             break;
         }
     }
-    assert!(child.wait().unwrap().success());
+    assert!(wait_for_exit(&mut terminal, &mut child).success());
     let mut restored_mode = std::mem::MaybeUninit::<libc::termios>::uninit();
     // SAFETY: restored_mode points to writable storage for the terminal settings.
     assert_eq!(
@@ -557,7 +557,7 @@ esac
             break;
         }
     }
-    assert!(child.wait().unwrap().success());
+    assert!(wait_for_exit(&mut terminal, &mut child).success());
     let after_restart = String::from_utf8_lossy(&after_restart);
     assert!(
         after_restart.contains("✦  Model-Maven 工作台"),
@@ -607,6 +607,42 @@ fn read_frame(terminal: &mut File, output: &mut Vec<u8>) -> bool {
         Err(error) if error.raw_os_error() == Some(libc::EIO) => false,
         Err(error) if error.kind() == io::ErrorKind::Interrupted => true,
         Err(error) => panic!("cannot read welcome PTY: {error}"),
+    }
+}
+
+fn wait_for_exit(
+    terminal: &mut File,
+    child: &mut std::process::Child,
+) -> std::process::ExitStatus {
+    let raw_fd = terminal.as_raw_fd();
+    unsafe {
+        let fl_flags = libc::fcntl(raw_fd, libc::F_GETFL);
+        if fl_flags >= 0 && (fl_flags & libc::O_NONBLOCK) == 0 {
+            let _ = libc::fcntl(raw_fd, libc::F_SETFL, fl_flags | libc::O_NONBLOCK);
+        }
+    }
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let mut discard = Vec::new();
+    let mut buffer = [0u8; 8192];
+    loop {
+        while let Ok(length) = terminal.read(&mut buffer) {
+            if length == 0 {
+                break;
+            }
+            discard.extend_from_slice(&buffer[..length]);
+        }
+        if let Some(status) = child.try_wait().unwrap() {
+            return status;
+        }
+        if Instant::now() >= deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!(
+                "m-model-tui child did not exit within 10s; trailing PTY output:\n{}",
+                String::from_utf8_lossy(&discard)
+            );
+        }
+        std::thread::sleep(Duration::from_millis(10));
     }
 }
 
@@ -709,7 +745,7 @@ esac
         assert!(switched.contains("Batch  Not selected"), "{switched}");
         assert!(!switched.contains("first:batch"), "{switched}");
         terminal.write_all(b"q").unwrap();
-        assert!(child.wait().unwrap().success());
+        assert!(wait_for_exit(&mut terminal, &mut child).success());
     }
 }
 
@@ -816,7 +852,7 @@ esac
             }
         }
         terminal.write_all(b"q").unwrap();
-        assert!(child.wait().unwrap().success());
+        assert!(wait_for_exit(&mut terminal, &mut child).success());
     }
 }
 
@@ -876,7 +912,7 @@ fn missing_cli_status_is_readable_and_retryable_in_a_small_terminal() {
     terminal.write_all(b"b").unwrap();
     wait_for_terminal_text(&mut terminal, "r. Retry");
     terminal.write_all(b"\nq").unwrap();
-    assert!(child.wait().unwrap().success());
+    assert!(wait_for_exit(&mut terminal, &mut child).success());
 }
 
 #[test]
@@ -935,7 +971,7 @@ fn dumb_terminal_uses_line_controls_without_an_explicit_flag() {
         "1. Inspect model structure",
     ));
     terminal.write_all(b"q\n").unwrap();
-    assert!(child.wait().unwrap().success());
+    assert!(wait_for_exit(&mut terminal, &mut child).success());
     assert!(!transcript.contains(&0x1b));
     assert!(!String::from_utf8_lossy(&transcript).contains("Model  b"));
 }
@@ -1007,7 +1043,7 @@ esac
     terminal.write_all(b"3").unwrap();
     wait_for_terminal_text(&mut terminal, "Completed");
     terminal.write_all(b"bq").unwrap();
-    assert!(child.wait().unwrap().success());
+    assert!(wait_for_exit(&mut terminal, &mut child).success());
 }
 
 #[test]
@@ -1115,7 +1151,7 @@ esac
     terminal.write_all(b"3").unwrap();
     wait_for_terminal_text(&mut terminal, "Completed");
     terminal.write_all(b"bq").unwrap();
-    assert!(child.wait().unwrap().success());
+    assert!(wait_for_exit(&mut terminal, &mut child).success());
 }
 
 #[test]
@@ -1232,7 +1268,7 @@ fn demo_editor_publishes_each_confirmation_once_and_keeps_rejected_revision() {
     assert!(revised.contains("128▏"));
     assert!(!revised.contains("\x1b_Ga=T,"));
     terminal.write_all(b"q").unwrap();
-    assert!(child.wait().unwrap().success());
+    assert!(wait_for_exit(&mut terminal, &mut child).success());
 }
 
 #[test]
@@ -1308,7 +1344,7 @@ fn offline_diagnosis_hands_off_and_rechecks_the_same_batch() {
     terminal.write_all(b"f").unwrap();
     editor_frame(&mut terminal, "Still failing · 2×64 → …×48");
     terminal.write_all(b"q").unwrap();
-    assert!(child.wait().unwrap().success());
+    assert!(wait_for_exit(&mut terminal, &mut child).success());
 }
 
 #[test]
@@ -1380,7 +1416,7 @@ fn offline_diagnosis_reopens_at_the_same_call_and_keeps_the_diagnostic_session()
                 .count(),
             1
         );
-        assert!(child.wait().unwrap().success());
+        assert!(wait_for_exit(&mut terminal, &mut child).success());
     }
 }
 
@@ -1421,7 +1457,7 @@ fn motion_choice_is_kept_when_reopening_the_workbench() {
     }
     assert!(pending.is_empty(), "paused welcome produced more frames");
     terminal.write_all(b"q").unwrap();
-    assert!(child.wait().unwrap().success());
+    assert!(wait_for_exit(&mut terminal, &mut child).success());
 }
 
 #[test]
@@ -1449,7 +1485,7 @@ fn line_diagnosis_can_reenter_the_previous_call() {
         assert!(String::from_utf8_lossy(&reopened).contains("model.head #1"));
         assert!(!reopened.contains(&27));
         terminal.write_all(b"q\n").unwrap();
-        assert!(child.wait().unwrap().success());
+        assert!(wait_for_exit(&mut terminal, &mut child).success());
     }
 }
 
@@ -1488,7 +1524,7 @@ fn short_workbench_switches_between_graph_and_details_and_preserves_the_draft() 
         let cancelled = editor_frame(&mut terminal, "e Preview");
         assert!(!cancelled.contains("repair-1 · Awaiting recheck"));
         terminal.write_all(b"q").unwrap();
-        assert!(child.wait().unwrap().success());
+        assert!(wait_for_exit(&mut terminal, &mut child).success());
     }
 }
 
@@ -1531,7 +1567,7 @@ fn hidden_commit_starts_feedback_when_the_graph_is_opened() {
         "missing confirmation mark"
     );
     terminal.write_all(b"q").unwrap();
-    assert!(child.wait().unwrap().success());
+    assert!(wait_for_exit(&mut terminal, &mut child).success());
 }
 
 #[test]
@@ -1580,7 +1616,7 @@ fn offline_commit_settles_with_motion_and_keeps_the_static_mark_with_reduced_mot
         let receipts = editor_frame(&mut terminal, "Offline receipts");
         assert!(receipts.contains("v2 · repair-1 · net.head.in[0]"));
         terminal.write_all(b"q").unwrap();
-        assert!(child.wait().unwrap().success());
+        assert!(wait_for_exit(&mut terminal, &mut child).success());
     }
 }
 
@@ -1730,7 +1766,7 @@ fn drifting_import_reports_the_unreadable_path_and_working_commands() {
             output
                 .contains("cargo run --release --locked -- --drifting-source ./fixtures/drifting")
         );
-        assert_eq!(child.wait().unwrap().code(), Some(1));
+        assert_eq!(wait_for_exit(&mut terminal, &mut child).code(), Some(1));
     }
 }
 
@@ -1758,7 +1794,7 @@ fn drifting_import_rejects_an_invalid_attention_preset_with_its_path() {
     let response = String::from_utf8_lossy(&response);
     assert!(response.contains("model.hidden_size must be divisible by model.num_heads"));
     assert!(!response.contains("SOURCE · static Drifting graph"));
-    assert_eq!(child.wait().unwrap().code(), Some(1));
+    assert_eq!(wait_for_exit(&mut terminal, &mut child).code(), Some(1));
 }
 
 #[test]
@@ -1980,7 +2016,7 @@ fn drifting_source_traces_a_boundary_and_restores_the_selected_page() {
             "Drifting ({depth} blocks) {mode}: page to frame {page_time:?}, expand to frame {expand_time:?}"
         );
         terminal.write_all(b"q").unwrap();
-        assert!(child.wait().unwrap().success());
+        assert!(wait_for_exit(&mut terminal, &mut child).success());
     }
 }
 
@@ -2086,7 +2122,7 @@ fn offline_style_and_control_combinations_preserve_the_diagnosis() {
                     },
                 );
                 terminal.write_all(b"q").unwrap();
-                assert!(child.wait().unwrap().success());
+                assert!(wait_for_exit(&mut terminal, &mut child).success());
             }
         }
     }
@@ -2121,7 +2157,7 @@ fn graph_background_reply_changes_ink_without_resetting_the_draft() {
     terminal.write_all(b"y").unwrap();
     editor_frame(&mut terminal, "v2 · repair-1 · Awaiting recheck");
     terminal.write_all(b"q").unwrap();
-    assert!(child.wait().unwrap().success());
+    assert!(wait_for_exit(&mut terminal, &mut child).success());
 }
 
 #[test]
@@ -2143,7 +2179,7 @@ fn offline_settings_recover_from_unknown_values_and_restore_the_saved_preset() {
         serde_json::json!({"style":"default","preset":"shortcuts"})
     );
     terminal.write_all(b"q").unwrap();
-    assert!(child.wait().unwrap().success());
+    assert!(wait_for_exit(&mut terminal, &mut child).success());
 
     let (mut terminal, mut child) = open_diagnosis(100, 30, &path, "en_US.UTF-8", "cells", &[]);
     wait_for_terminal_text(&mut terminal, "Open workbench");
@@ -2154,7 +2190,7 @@ fn offline_settings_recover_from_unknown_values_and_restore_the_saved_preset() {
     terminal.write_all(b"p").unwrap();
     editor_frame(&mut terminal, "Confirm · Esc cancel");
     terminal.write_all(b"q").unwrap();
-    assert!(child.wait().unwrap().success());
+    assert!(wait_for_exit(&mut terminal, &mut child).success());
 }
 
 #[test]
@@ -2232,7 +2268,7 @@ fn graph_settings_and_shortcuts_return_to_the_same_wire_and_camera() {
             serde_json::json!({"style":"default","preset":"default"})
         );
         terminal.write_all(b"q").unwrap();
-        assert!(child.wait().unwrap().success());
+        assert!(wait_for_exit(&mut terminal, &mut child).success());
     }
 }
 
@@ -2272,7 +2308,7 @@ fn a_bad_setting_preserves_the_other_saved_choice() {
             serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
         assert_eq!(saved, expected);
         terminal.write_all(b"q").unwrap();
-        assert!(child.wait().unwrap().success());
+        assert!(wait_for_exit(&mut terminal, &mut child).success());
     }
 }
 
@@ -2299,7 +2335,7 @@ fn rejected_settings_write_keeps_the_active_style_and_report() {
     assert!(path.is_dir());
     assert_eq!(directory.path().read_dir().unwrap().count(), 1);
     terminal.write_all(b"q").unwrap();
-    assert!(child.wait().unwrap().success());
+    assert!(wait_for_exit(&mut terminal, &mut child).success());
 }
 
 #[test]
@@ -2349,7 +2385,7 @@ fn call_evidence_can_follow_the_producer_without_losing_the_failed_invocation() 
         assert!(first.contains("Source unknown"));
         assert!(!first.contains("u Producer"));
         terminal.write_all(b"q").unwrap();
-        assert!(child.wait().unwrap().success());
+        assert!(wait_for_exit(&mut terminal, &mut child).success());
     }
 }
 
@@ -2397,7 +2433,7 @@ fn call_evidence_switches_ports_and_stops_at_a_replaced_edge() {
     step(b"\x1b", "Call evidence · failed-48-32");
     step(b"i", "v3 · repair-2 · Awaiting recheck");
     terminal.write_all(b"q").unwrap();
-    assert!(child.wait().unwrap().success());
+    assert!(wait_for_exit(&mut terminal, &mut child).success());
 }
 
 #[test]
@@ -2444,7 +2480,7 @@ fn full_call_evidence_wraps_endpoints_and_scrolls_without_switching_input_ports(
         assert!(restored.contains("110%  ·"));
         assert!(restored.contains("observed tensor flow v2"));
         terminal.write_all(b"q").unwrap();
-        assert!(child.wait().unwrap().success());
+        assert!(wait_for_exit(&mut terminal, &mut child).success());
     }
 }
 
@@ -2488,7 +2524,7 @@ fn unavailable_snapshot_leaves_focus_on_the_call_evidence() {
         assert!(!returned.contains("\x1b_Ga=T,"));
         assert_eq!(returned.contains("\x1b_Ga=d,"), mode == "pixels");
         terminal.write_all(b"q").unwrap();
-        assert!(child.wait().unwrap().success());
+        assert!(wait_for_exit(&mut terminal, &mut child).success());
     }
 }
 
@@ -2515,7 +2551,7 @@ fn explicit_line_workbench_avoids_graphics_even_in_a_capable_terminal() {
         child.kill().unwrap();
         panic!("line workbench did not exit");
     }
-    assert!(child.wait().unwrap().success());
+    assert!(wait_for_exit(&mut terminal, &mut child).success());
     assert!(!transcript.contains(&0x1b));
     assert!(
         !String::from_utf8_lossy(&transcript)
@@ -2558,7 +2594,7 @@ fn offline_line_mode_reports_missing_snapshot_without_fabricating_a_graph() {
     assert!(evidence.contains("Output 2×16 (observed)"));
     assert!(!evidence.contains("Source trace"));
     terminal.write_all(b"q\n").unwrap();
-    assert!(child.wait().unwrap().success());
+    assert!(wait_for_exit(&mut terminal, &mut child).success());
 }
 
 #[test]
@@ -2716,7 +2752,7 @@ fn line_diagnosis_preserves_the_full_evidence_for_every_style_and_preset() {
             assert!(receipts.contains("v3 · repair-2 · net.merge.in[0]"));
 
             terminal.write_all(b"q\n").unwrap();
-            assert!(child.wait().unwrap().success());
+            assert!(wait_for_exit(&mut terminal, &mut child).success());
             assert_eq!(terminal_flags(&terminal), before);
         }
     }
@@ -2747,7 +2783,7 @@ fn narrow_graph_preview_shows_the_target_source_and_weight_impact() {
     assert!(rewire.contains("model.encoder[0] → net.adapter[0]"));
     assert!(rewire.contains("reuse net.merge.weight"));
     terminal.write_all(b"q").unwrap();
-    assert!(child.wait().unwrap().success());
+    assert!(wait_for_exit(&mut terminal, &mut child).success());
 }
 
 #[test]
@@ -2850,7 +2886,7 @@ fn offline_pixel_edits_publish_once_and_rejection_preserves_the_graph() {
     terminal.write_all(b"\x1b").unwrap();
     editor_frame(&mut terminal, "Still failing · 2×64 → …×48 · rewire-failed");
     terminal.write_all(b"q").unwrap();
-    assert!(child.wait().unwrap().success());
+    assert!(wait_for_exit(&mut terminal, &mut child).success());
 }
 
 #[test]
@@ -2965,7 +3001,7 @@ fn recheck_compares_batch_evidence_in_wide_and_narrow_workbenches() {
         step(b"\x1b", "✓ Passed · 2×48");
 
         terminal.write_all(b"q").unwrap();
-        assert!(child.wait().unwrap().success());
+        assert!(wait_for_exit(&mut terminal, &mut child).success());
     }
 }
 
@@ -3007,7 +3043,7 @@ fn matrix_mismatch_jump_is_visible_and_keeps_the_selected_connection() {
             let graph = checkpoint_frame(&mut terminal, "model.encoder", &mut pending);
             assert!(graph.contains("model.encoder[0] → net.head[0]"), "{graph}");
             terminal.write_all(b"q").unwrap();
-            assert!(child.wait().unwrap().success());
+            assert!(wait_for_exit(&mut terminal, &mut child).success());
         }
     }
 }
@@ -3073,7 +3109,7 @@ fn matrix_axis_index_navigates_without_losing_the_current_cell() {
             terminal.write_all(b"\x1b[<0;3;4M\x1b[<0;3;4m").unwrap();
             checkpoint_frame(&mut terminal, "Port matrix", &mut pending);
             terminal.write_all(b"q").unwrap();
-            assert!(child.wait().unwrap().success());
+            assert!(wait_for_exit(&mut terminal, &mut child).success());
         }
     }
 }
@@ -3121,7 +3157,7 @@ fn matrix_groups_preserve_port_selection_when_expanded() {
         );
         terminal.write_all(b"q").unwrap();
         wait_for_terminal_text(&mut terminal, "\x1b[?1049l");
-        assert!(child.wait().unwrap().success());
+        assert!(wait_for_exit(&mut terminal, &mut child).success());
     }
 }
 
@@ -3186,7 +3222,7 @@ fn port_matrix_selects_and_returns_to_the_same_wire() {
         let graph = checkpoint_frame(&mut terminal, "model.encoder", &mut pending);
         assert!(graph.contains("model.encoder[0] → net.merge[1]"));
         terminal.write_all(b"q").unwrap();
-        assert!(child.wait().unwrap().success());
+        assert!(wait_for_exit(&mut terminal, &mut child).success());
     }
 }
 
@@ -3230,7 +3266,7 @@ fn search_opens_a_loaded_port_and_cancel_restores_graph_in_both_renderers() {
         terminal.write_all(b"\x1b").unwrap();
         terminal.write_all(b"q").unwrap();
         wait_for_terminal_text(&mut terminal, "\x1b[?1049l");
-        assert!(child.wait().unwrap().success());
+        assert!(wait_for_exit(&mut terminal, &mut child).success());
     }
 }
 
@@ -3275,7 +3311,7 @@ fn repair_diff_reviews_preview_and_receipt_in_both_renderers() {
         checkpoint_frame(&mut terminal, "Committed · awaiting recheck", &mut pending);
         terminal.write_all(b"Dq").unwrap();
         wait_for_terminal_text(&mut terminal, "\x1b[?1049l");
-        assert!(child.wait().unwrap().success());
+        assert!(wait_for_exit(&mut terminal, &mut child).success());
     }
 }
 
@@ -3324,7 +3360,7 @@ fn failure_path_preserves_the_selected_input_when_returning_to_overview() {
             checkpoint_frame(&mut terminal, "Input 2/2", &mut pending);
             terminal.write_all(b"Fq").unwrap();
             wait_for_terminal_text(&mut terminal, "\x1b[?1049l");
-            assert!(child.wait().unwrap().success());
+            assert!(wait_for_exit(&mut terminal, &mut child).success());
         }
     }
 }
@@ -3350,7 +3386,7 @@ fn localized_narrow_failure_path_keeps_its_return_hint_visible() {
         assert!(failure.contains("↵ 图 · Esc 返回"), "{failure}");
         terminal.write_all(b"Fq").unwrap();
         wait_for_terminal_text(&mut terminal, "\x1b[?1049l");
-        assert!(child.wait().unwrap().success());
+        assert!(wait_for_exit(&mut terminal, &mut child).success());
     }
 }
 
@@ -3398,7 +3434,7 @@ fn exploded_graph_module_details_return_to_the_selected_view() {
                 "{graph}"
             );
             terminal.write_all(b"q").unwrap();
-            assert!(child.wait().unwrap().success());
+            assert!(wait_for_exit(&mut terminal, &mut child).success());
         }
     }
 }
@@ -3443,7 +3479,7 @@ fn source_search_reveals_a_folded_module_in_both_renderers() {
         );
         terminal.write_all(b"q").unwrap();
         wait_for_terminal_text(&mut terminal, "\x1b[?1049l");
-        assert!(child.wait().unwrap().success());
+        assert!(wait_for_exit(&mut terminal, &mut child).success());
     }
 }
 
@@ -3516,7 +3552,7 @@ fn exploded_qkv_remains_readable_across_spacing_levels_and_pages() {
         assert!(next_page.contains("q_norm"), "{next_page}");
         assert!(next_page.contains("exploded slices 2/2"), "{next_page}");
         terminal.write_all(b"q").unwrap();
-        assert!(child.wait().unwrap().success());
+        assert!(wait_for_exit(&mut terminal, &mut child).success());
     }
 }
 
@@ -3551,7 +3587,7 @@ fn graph_commands_open_matrix_and_enter_exploded_view_from_2d() {
         terminal.write_all(b"\n").unwrap();
         checkpoint_frame(&mut terminal, "exploded slices 1/2", &mut pending);
         terminal.write_all(b"q").unwrap();
-        assert!(child.wait().unwrap().success());
+        assert!(wait_for_exit(&mut terminal, &mut child).success());
     }
 }
 
@@ -3584,7 +3620,7 @@ fn narrow_flat_flow_survives_paging_and_resize() {
         terminal.write_all(b"z").unwrap();
         checkpoint_frame(&mut terminal, "net.merge", &mut pending);
         terminal.write_all(b"q").unwrap();
-        assert!(child.wait().unwrap().success());
+        assert!(wait_for_exit(&mut terminal, &mut child).success());
     }
 }
 
@@ -3649,7 +3685,7 @@ fn exploded_level_stays_visible_and_selected_wire_survives_resize_and_rotation()
         let restored = checkpoint_frame(&mut terminal, wire, &mut pending);
         assert!(!restored.contains("exploded slices"), "{restored}");
         terminal.write_all(b"q").unwrap();
-        assert!(child.wait().unwrap().success());
+        assert!(wait_for_exit(&mut terminal, &mut child).success());
     }
 }
 
@@ -3711,7 +3747,7 @@ fn crossed_ports_can_both_be_selected_and_one_can_be_rewired() {
             "retained wire must still be selectable after rewire"
         );
         terminal.write_all(b"q").unwrap();
-        assert!(child.wait().unwrap().success());
+        assert!(wait_for_exit(&mut terminal, &mut child).success());
     }
 }
 
@@ -3761,7 +3797,7 @@ fn twin_merge_preview_names_the_target_in_a_narrow_window_and_cancels_back_to_th
         assert!(committed.contains("observed tensor flow v3"));
         assert!(committed.contains("net.adapter[0] → net.merge_b[0]"));
         terminal.write_all(b"q").unwrap();
-        assert!(child.wait().unwrap().success());
+        assert!(wait_for_exit(&mut terminal, &mut child).success());
     }
 }
 
@@ -3820,7 +3856,7 @@ fn twin_merge_terminal_commits_and_rejects_at_the_named_input() {
     assert!(shape < source);
     assert!(!receipts.contains("v4"));
     terminal.write_all(b"q").unwrap();
-    assert!(child.wait().unwrap().success());
+    assert!(wait_for_exit(&mut terminal, &mut child).success());
 }
 
 #[test]
@@ -3871,7 +3907,7 @@ fn wire_candidates_select_a_recorded_connection_from_another_page() {
         let graph = checkpoint_frame(&mut terminal, "block00", &mut pending);
         assert!(graph.contains("→"), "{graph}");
         terminal.write_all(b"q").unwrap();
-        assert!(child.wait().unwrap().success());
+        assert!(wait_for_exit(&mut terminal, &mut child).success());
     }
 }
 
@@ -3932,7 +3968,7 @@ fn overlapping_wire_candidates_can_be_reviewed_and_selected() {
         );
         terminal.write_all(b"q").unwrap();
         wait_for_terminal_text(&mut terminal, "\x1b[?1049l");
-        assert!(child.wait().unwrap().success());
+        assert!(wait_for_exit(&mut terminal, &mut child).success());
     }
 }
 
@@ -3966,7 +4002,7 @@ fn graph_modes_toggle_layout_edit_and_release_mouse_capture() {
         terminal.write_all(b"q").unwrap();
         let restored = wait_for_terminal_text(&mut terminal, "\x1b[?1049l");
         assert!(String::from_utf8_lossy(&restored).contains("\x1b[?1003l"));
-        assert!(child.wait().unwrap().success());
+        assert!(wait_for_exit(&mut terminal, &mut child).success());
     }
 }
 
@@ -4005,7 +4041,7 @@ fn module_drag_moves_the_terminal_hit_target_and_can_be_reset() {
         step(b"r", "tensor flow v1");
         step(b"\x1b[<35;38;12M", "╭─ encoder.attention");
         terminal.write_all(b"q").unwrap();
-        assert!(child.wait().unwrap().success());
+        assert!(wait_for_exit(&mut terminal, &mut child).success());
     }
 }
 
@@ -4051,7 +4087,7 @@ fn zoom_refines_the_latest_pixel_view_without_moving_the_selected_wire() {
     assert!(!refined.contains("tensor flow v2"));
 
     terminal.write_all(b"q").unwrap();
-    assert!(child.wait().unwrap().success());
+    assert!(wait_for_exit(&mut terminal, &mut child).success());
 }
 
 #[test]
@@ -4277,7 +4313,7 @@ fn large_offline_workbench_measures_input_and_retains_each_edit() {
         assert!(aligned.contains("2×48 (observed) ↔ …×48 (declared)"));
         save("20-axes-equal.ansi", aligned.as_bytes());
         terminal.write_all(b"q").unwrap();
-        assert!(child.wait().unwrap().success());
+        assert!(wait_for_exit(&mut terminal, &mut child).success());
     }
 }
 
@@ -4420,7 +4456,7 @@ esac
     terminal.write_all(b"\n").unwrap();
     wait_for_terminal_text(&mut terminal, "Batch ID matches previous probe report");
     terminal.write_all(b"bq").unwrap();
-    assert!(child.wait().unwrap().success());
+    assert!(wait_for_exit(&mut terminal, &mut child).success());
     let calls = std::fs::read_to_string(project.path().join("calls.log")).unwrap();
     for line in calls.lines() {
         assert!(line.contains("--batch fixture:batch"), "{calls}");
@@ -4459,7 +4495,7 @@ fn graph_toolbar_supports_mouse_zoom_and_reset_in_both_renderers() {
             .unwrap();
         wait_for_terminal_text(&mut terminal, "91%");
         terminal.write_all(b"q").unwrap();
-        assert!(child.wait().unwrap().success());
+        assert!(wait_for_exit(&mut terminal, &mut child).success());
     }
 }
 
@@ -4501,7 +4537,7 @@ fn wide_graph_toolbar_mouse_buttons_switch_visual_presets() {
 
         terminal.write_all(b"q").unwrap();
         wait_for_terminal_text(&mut terminal, "\x1b[?1049l");
-        assert!(child.wait().unwrap().success());
+        assert!(wait_for_exit(&mut terminal, &mut child).success());
     }
 }
 
@@ -4521,7 +4557,7 @@ fn graph_mode_toolbar_uses_the_exact_92_column_boundary() {
     let compact = wait_for_terminal_text(&mut narrow, "[-][+][<][>][^][v][R][E]");
     assert!(!String::from_utf8_lossy(&compact).contains("[1][2][3][4]"));
     narrow.write_all(b"q").unwrap();
-    assert!(narrow_child.wait().unwrap().success());
+    assert!(wait_for_exit(&mut narrow, &mut narrow_child).success());
 
     let (mut wide, mut wide_child) = open_diagnosis(
         92,
@@ -4539,7 +4575,7 @@ fn graph_mode_toolbar_uses_the_exact_92_column_boundary() {
     wait_for_terminal_text(&mut wide, "exploded slices 2/2");
     wide.write_all(b"q").unwrap();
     wait_for_terminal_text(&mut wide, "\x1b[?1049l");
-    assert!(wide_child.wait().unwrap().success());
+    assert!(wait_for_exit(&mut wide, &mut wide_child).success());
 }
 
 #[test]
@@ -4644,7 +4680,7 @@ esac
     terminal.write_all(b"l").unwrap();
     wait_for_terminal_text(&mut terminal, "> 3.   ↳ model.block.0");
     terminal.write_all(b"bq").unwrap();
-    assert!(child.wait().unwrap().success());
+    assert!(wait_for_exit(&mut terminal, &mut child).success());
 }
 
 #[test]
@@ -4726,7 +4762,7 @@ esac
     terminal.write_all(b"fixture:q\x1b[Zmodel\n").unwrap();
     wait_for_terminal_text(&mut terminal, "Completed");
     terminal.write_all(b"bq").unwrap();
-    assert!(child.wait().unwrap().success());
+    assert!(wait_for_exit(&mut terminal, &mut child).success());
     assert!(
         std::fs::read_to_string(project.path().join("calls.log"))
             .unwrap()
@@ -4765,7 +4801,7 @@ fn reverse_tab_switches_graph_focus_and_stays_inside_modal_contexts() {
         let back = step(b"\x1b", "Offline sample · Failed · Details");
         assert!(!back.contains("Awaiting recheck"));
         terminal.write_all(b"q").unwrap();
-        assert!(child.wait().unwrap().success());
+        assert!(wait_for_exit(&mut terminal, &mut child).success());
     }
 }
 
@@ -4841,7 +4877,7 @@ esac
     terminal.write_all(b"b").unwrap();
     wait_for_terminal_text(&mut terminal, "Variant  branch");
     terminal.write_all(b"q").unwrap();
-    assert!(child.wait().unwrap().success());
+    assert!(wait_for_exit(&mut terminal, &mut child).success());
     let calls = std::fs::read_to_string(project.path().join("calls.log")).unwrap();
     assert!(
         calls
@@ -4910,7 +4946,7 @@ esac
         terminal.write_all(b"\x1b").unwrap();
         wait_for_terminal_text(&mut terminal, "Set up project");
         terminal.write_all(b"q").unwrap();
-        assert!(child.wait().unwrap().success());
+        assert!(wait_for_exit(&mut terminal, &mut child).success());
         assert!(!project.path().join(".model-maven").exists());
     }
 }
@@ -4987,7 +5023,7 @@ fn matrix_distinguishes_declared_absence_from_unknown_in_both_renderers() {
         terminal.write_all(b"M").unwrap();
         checkpoint_frame(&mut terminal, "Tab Details", &mut pending);
         terminal.write_all(b"q").unwrap();
-        assert!(child.wait().unwrap().success());
+        assert!(wait_for_exit(&mut terminal, &mut child).success());
     }
 }
 
@@ -5065,7 +5101,7 @@ fn keyboard_matrix_selects_a_wire_from_another_graph_page() {
         terminal.write_all(b"q").unwrap();
         wait_for_terminal_text(&mut terminal, "Model-Maven Workbench");
         terminal.write_all(b"q").unwrap();
-        assert!(child.wait().unwrap().success());
+        assert!(wait_for_exit(&mut terminal, &mut child).success());
     }
 }
 
@@ -5146,7 +5182,7 @@ esac
         terminal.write_all(b"\n").unwrap();
         wait_for_terminal_text(&mut terminal, "Completed");
         terminal.write_all(b"bq").unwrap();
-        assert!(child.wait().unwrap().success());
+        assert!(wait_for_exit(&mut terminal, &mut child).success());
         let calls = std::fs::read_to_string(project.path().join("calls.log")).unwrap();
         assert!(
             calls.contains(&format!("model inspect --model {model}")),
@@ -5193,7 +5229,7 @@ fn unconnected_search_keeps_port_identity_across_graph_history() {
         let restored = checkpoint_frame(&mut terminal, "No recorded wire", &mut pending);
         assert!(restored.contains("net.adapter.out[0]"), "{restored}");
         terminal.write_all(b"q").unwrap();
-        assert!(child.wait().unwrap().success());
+        assert!(wait_for_exit(&mut terminal, &mut child).success());
     }
 }
 
@@ -5242,7 +5278,7 @@ fn source_search_reveals_an_unloaded_port_and_its_chosen_consumer() {
             &mut pending,
         );
         terminal.write_all(b"q").unwrap();
-        assert!(child.wait().unwrap().success());
+        assert!(wait_for_exit(&mut terminal, &mut child).success());
     }
 }
 
@@ -5308,7 +5344,7 @@ esac
         let menu = String::from_utf8_lossy(&menu);
         assert!(!menu.contains("7. Preview Linear"), "{menu}");
         terminal.write_all(b"q").unwrap();
-        assert!(child.wait().unwrap().success());
+        assert!(wait_for_exit(&mut terminal, &mut child).success());
     }
 }
 
@@ -5361,7 +5397,7 @@ fn command_palette_opens_failure_and_repair_views_with_context_guards() {
         terminal.write_all(b"D").unwrap();
         checkpoint_frame(&mut terminal, "y Confirm", &mut pending);
         terminal.write_all(b"q").unwrap();
-        assert!(child.wait().unwrap().success());
+        assert!(wait_for_exit(&mut terminal, &mut child).success());
     }
 }
 
@@ -5398,7 +5434,7 @@ fn twin_merge_wire_candidates_support_keyboard_and_mouse_selection() {
             &mut pending,
         );
         terminal.write_all(b"q").unwrap();
-        assert!(child.wait().unwrap().success());
+        assert!(wait_for_exit(&mut terminal, &mut child).success());
     }
 }
 
@@ -5535,7 +5571,7 @@ esac
                 let menu = wait_for_terminal_text(&mut terminal, footer);
                 assert!(!String::from_utf8_lossy(&menu).contains(preview));
                 terminal.write_all(b"q").unwrap();
-                assert!(child.wait().unwrap().success());
+                assert!(wait_for_exit(&mut terminal, &mut child).success());
             }
         }
     }

@@ -68,7 +68,7 @@ jobs:
           if [ "$RUNNER_OS" = "Windows" ]; then
             cargo test --manifest-path model-maven-tui/Cargo.toml --locked --test windows_conpty
           else
-            cargo test --manifest-path model-maven-tui/Cargo.toml --locked --test welcome -- --test-threads=1
+            cargo test --manifest-path model-maven-tui/Cargo.toml --locked --test welcome -- --test-threads=2
           fi
 
       - name: Verify third-party Rust license notices
