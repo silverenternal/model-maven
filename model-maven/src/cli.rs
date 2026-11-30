@@ -756,6 +756,15 @@ pub enum Command {
     },
     #[command(about = "检查 Python/PyTorch 和当前实际能力")]
     Doctor,
+    #[command(about = "启动内嵌式本地 WebUI 模型设计与诊断工作台")]
+    Web {
+        #[arg(long, default_value = "127.0.0.1", help = "本地监听地址（默认仅绑定回环接口）")]
+        host: String,
+        #[arg(long, default_value_t = 7860, help = "本地监听端口（传 0 自动分配空闲端口）")]
+        port: u16,
+        #[arg(long, help = "不自动唤起系统默认浏览器")]
+        no_open: bool,
+    },
     #[command(about = "输出当前 shell 的动态补全加载命令")]
     Completions {
         #[arg(value_parser = ["bash", "elvish", "fish", "powershell", "zsh"], help = "目标 shell")]

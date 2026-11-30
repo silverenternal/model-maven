@@ -173,9 +173,11 @@
     "environment.setup",
     "environment.torch_layer_catalog_v1",
     "environment.wheelhouse",
+    "environment.wheelhouse_create_v1",
     "evaluation.model_device_v1",
     "extensions.component_conformance",
     "extensions.static_discovery",
+    "graph.draft_replay_v1",
     "model.contract_identity_v1",
     "model.contract_port_paths_v2",
     "model.contract_preload_v1",
@@ -222,99 +224,8 @@
     "training.weight_migration"
   ],
   "operations": {
-    "assembly_codegen": [
-      "edit.assembly_codegen",
-      "edit.assembly_python_rng_v1",
-      "model.variant_factory_device_v1",
-      "model.variant_layer_rng_v1",
-      "model.variant_base_rng_v1"
-    ],
-    "assembly_codegen_verify": [
-      "edit.assembly_codegen",
-      "edit.assembly_codegen_runtime_paths_v1",
-      "model.forward_probe",
-      "data.dataset_probe",
-      "data.runtime_sampling_seed_v1",
-      "data.raw_batch_binding_v1"
-    ],
-    "component_discover": [
-      "extensions.static_discovery"
-    ],
-    "component_install": [
-      "extensions.static_discovery"
-    ],
-    "component_test": [
-      "extensions.component_conformance",
-      "data.raw_batch_binding_v1"
-    ],
-    "component_uninstall": [
-      "extensions.static_discovery"
-    ],
-    "data_index": [
-      "data.classification_index"
-    ],
     "doctor": [],
-    "edit": [
-      "model.layer_edit",
-      "edit.mixed_source_transaction_v1",
-      "edit.random_variant_seed_v1",
-      "data.runtime_sampling_seed_v1",
-      "model.runtime_rng_v1",
-      "edit.source_factory_device_v1",
-      "data.raw_batch_binding_v1",
-      "model.variant_factory_device_v1",
-      "model.variant_layer_rng_v1",
-      "model.variant_base_rng_v1"
-    ],
-    "environment_check": [],
-    "environment_configure": [
-      "environment.setup"
-    ],
-    "environment_devices": [
-      "environment.device_inventory_v1"
-    ],
-    "environment_library_inventory": [
-      "environment.library_inventory"
-    ],
-    "environment_library_probe": [
-      "environment.library_probe",
-      "environment.torch_layer_catalog_v1",
-      "environment.operator_catalog_v1"
-    ],
-    "environment_lock": [],
-    "environment_setup": [
-      "environment.setup"
-    ],
-    "environment_snapshot": [],
-    "environment_wheelhouse_archive": [
-      "environment.wheelhouse"
-    ],
-    "environment_wheelhouse_check": [
-      "environment.wheelhouse"
-    ],
-    "environment_wheelhouse_replay": [
-      "environment.wheelhouse"
-    ],
-    "evaluate": [
-      "training.evaluation",
-      "training.checkpoint_resume",
-      "evaluation.model_device_v1",
-      "model.variant_factory_device_v1",
-      "model.variant_layer_rng_v1",
-      "model.variant_base_rng_v1",
-      "training.model_initialization_v1"
-    ],
-    "extension_bundle_plan": [
-      "extensions.static_discovery"
-    ],
-    "generic_loop_train": [
-      "training.generic_loop_train_v1",
-      "training.generic_loop_context_signature_v1"
-    ],
-    "generic_loop_trial": [
-      "training.generic_loop_trial_v1",
-      "training.generic_loop_context_signature_v1"
-    ],
+    "runtime_capabilities": [],
     "inspect": [
       "model.inspect",
       "model.runtime_rng_v1",
@@ -327,12 +238,6 @@
       "model.variant_factory_device_v1",
       "model.variant_layer_rng_v1",
       "model.variant_base_rng_v1"
-    ],
-    "preset_catalog": [],
-    "preview": [
-      "data.preview",
-      "data.preview_runtime_paths_v1",
-      "data.raw_batch_binding_v1"
     ],
     "probe": [
       "model.forward_probe",
@@ -348,7 +253,11 @@
       "model.variant_layer_rng_v1",
       "model.variant_base_rng_v1"
     ],
-    "runtime_capabilities": [],
+    "graph_draft_probe": [
+      "model.forward_probe",
+      "data.dataset_probe",
+      "graph.draft_replay_v1"
+    ],
     "semantic_mark": [
       "model.forward_probe",
       "data.dataset_probe",
@@ -382,6 +291,74 @@
       "model.variant_layer_rng_v1",
       "model.variant_base_rng_v1"
     ],
+    "preview": [
+      "data.preview",
+      "data.preview_runtime_paths_v1",
+      "data.raw_batch_binding_v1"
+    ],
+    "data_index": [
+      "data.classification_index"
+    ],
+    "preset_catalog": [],
+    "verify": [
+      "model.loss_probe",
+      "data.runtime_sampling_seed_v1",
+      "data.raw_batch_binding_v1",
+      "model.variant_factory_device_v1",
+      "model.variant_layer_rng_v1",
+      "model.variant_base_rng_v1"
+    ],
+    "edit": [
+      "model.layer_edit",
+      "edit.mixed_source_transaction_v1",
+      "edit.random_variant_seed_v1",
+      "data.runtime_sampling_seed_v1",
+      "model.runtime_rng_v1",
+      "edit.source_factory_device_v1",
+      "data.raw_batch_binding_v1",
+      "model.variant_factory_device_v1",
+      "model.variant_layer_rng_v1",
+      "model.variant_base_rng_v1"
+    ],
+    "assembly_codegen": [
+      "edit.assembly_codegen",
+      "edit.assembly_python_rng_v1",
+      "model.variant_factory_device_v1",
+      "model.variant_layer_rng_v1",
+      "model.variant_base_rng_v1"
+    ],
+    "assembly_codegen_verify": [
+      "edit.assembly_codegen",
+      "edit.assembly_codegen_runtime_paths_v1",
+      "model.forward_probe",
+      "data.dataset_probe",
+      "data.runtime_sampling_seed_v1",
+      "data.raw_batch_binding_v1"
+    ],
+    "training_probe": [
+      "training.managed_step",
+      "training.custom_optimizer_worker_v1",
+      "training.generic_device_v1",
+      "training.manual_step",
+      "training.external_loop",
+      "training.checkpoint_resume",
+      "training.supervision_apply",
+      "supervision.port_path_v2",
+      "data.raw_batch_binding_v1",
+      "model.variant_factory_device_v1",
+      "model.variant_layer_rng_v1",
+      "model.variant_base_rng_v1",
+      "training.batch_device_policy_v1",
+      "training.model_initialization_v1"
+    ],
+    "generic_loop_trial": [
+      "training.generic_loop_trial_v1",
+      "training.generic_loop_context_signature_v1"
+    ],
+    "generic_loop_train": [
+      "training.generic_loop_train_v1",
+      "training.generic_loop_context_signature_v1"
+    ],
     "train": [
       "training.managed_step",
       "training.batch_binding_checkpoint_v1",
@@ -400,29 +377,60 @@
       "training.batch_device_policy_v1",
       "training.model_initialization_v1"
     ],
-    "training_probe": [
-      "training.managed_step",
-      "training.custom_optimizer_worker_v1",
-      "training.generic_device_v1",
-      "training.manual_step",
-      "training.external_loop",
+    "evaluate": [
+      "training.evaluation",
       "training.checkpoint_resume",
-      "training.supervision_apply",
-      "supervision.port_path_v2",
-      "data.raw_batch_binding_v1",
+      "evaluation.model_device_v1",
       "model.variant_factory_device_v1",
       "model.variant_layer_rng_v1",
       "model.variant_base_rng_v1",
-      "training.batch_device_policy_v1",
       "training.model_initialization_v1"
     ],
-    "verify": [
-      "model.loss_probe",
-      "data.runtime_sampling_seed_v1",
-      "data.raw_batch_binding_v1",
-      "model.variant_factory_device_v1",
-      "model.variant_layer_rng_v1",
-      "model.variant_base_rng_v1"
+    "component_install": [
+      "extensions.static_discovery"
+    ],
+    "component_uninstall": [
+      "extensions.static_discovery"
+    ],
+    "component_discover": [
+      "extensions.static_discovery"
+    ],
+    "extension_bundle_plan": [
+      "extensions.static_discovery"
+    ],
+    "component_test": [
+      "extensions.component_conformance",
+      "data.raw_batch_binding_v1"
+    ],
+    "environment_snapshot": [],
+    "environment_lock": [],
+    "environment_setup": [
+      "environment.setup"
+    ],
+    "environment_configure": [
+      "environment.setup"
+    ],
+    "environment_check": [],
+    "environment_library_inventory": [
+      "environment.library_inventory"
+    ],
+    "environment_library_probe": [
+      "environment.library_probe",
+      "environment.torch_layer_catalog_v1",
+      "environment.operator_catalog_v1"
+    ],
+    "environment_devices": [
+      "environment.device_inventory_v1"
+    ],
+    "environment_wheelhouse_archive": [
+      "environment.wheelhouse"
+    ],
+    "environment_wheelhouse_check": [
+      "environment.wheelhouse"
+    ],
+    "environment_wheelhouse_replay": [
+      "environment.wheelhouse",
+      "environment.wheelhouse_create_v1"
     ]
   },
   "host_state_formats": [

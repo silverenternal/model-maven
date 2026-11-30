@@ -88,8 +88,8 @@ def capability_catalog(*, torch_available, platform, torch_import_error=None):
             # Host supervision also runs framework-neutral user loops, which
             # do not require PyTorch. Individual training modes declare their
             # own runtime capabilities separately.
-            available = platform.startswith("linux")
-            reason = "后台运行监督目前仅在 Linux 平台提供。"
+            available = platform.startswith("linux") or platform.startswith("win")
+            reason = "后台运行监督目前仅在 Linux 与 Windows 平台提供。"
         elif identifier in _TORCH_FEATURES:
             available = torch_available
             reason = ("尚未检查 PyTorch 运行时。" if torch_available is None else
@@ -169,8 +169,10 @@ def doctor_report(*, python, python_version, torch_available, torch_version, pla
     ]
     if platform.startswith("linux"):
         implemented.append("Linux detached training supervision, attach, and cooperative stop")
+    elif platform.startswith("win"):
+        implemented.append("Windows detached training supervision, attach, and cooperative stop")
     else:
-        not_implemented.append("detached training supervision/attach/stop (Linux only)")
+        not_implemented.append("detached training supervision/attach/stop (Linux and Windows only)")
     capabilities = capability_catalog(
         torch_available=torch_available,
         torch_import_error=torch_import_error,

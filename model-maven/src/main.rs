@@ -156,6 +156,42 @@ fn internal_run(project_root: &Path, run_id: &str, cli: &Cli) -> Report {
     let heartbeat_root = root.clone();
     let heartbeat_run_id = run_id.to_owned();
     let heartbeat_token = token.to_owned();
+    #[cfg(windows)]
+    let _win_interrupt_event = {
+        use windows_sys::Win32::{
+            Foundation::{CloseHandle, HANDLE, WAIT_OBJECT_0},
+            System::Threading::{CreateEventW, WaitForSingleObject},
+        };
+        struct EventGuard(HANDLE);
+        unsafe impl Send for EventGuard {}
+        unsafe impl Sync for EventGuard {}
+        impl Drop for EventGuard {
+            fn drop(&mut self) {
+                if !self.0.is_null() {
+                    unsafe {
+                        CloseHandle(self.0);
+                    }
+                }
+            }
+        }
+        let name = adapters::supervisor::windows_interrupt_event_name(std::process::id(), token);
+        let raw = unsafe { CreateEventW(std::ptr::null(), 1, 0, name.as_ptr()) };
+        let guard = Arc::new(EventGuard(raw));
+        if !raw.is_null() {
+            let watcher_guard = Arc::clone(&guard);
+            let watcher_active = Arc::clone(&heartbeat_active);
+            thread::spawn(move || {
+                while watcher_active.load(Ordering::Relaxed) {
+                    let state = unsafe { WaitForSingleObject(watcher_guard.0, 50) };
+                    if state == WAIT_OBJECT_0 {
+                        PythonBackend::request_interrupt();
+                        return;
+                    }
+                }
+            });
+        }
+        guard
+    };
     let heartbeat_thread = thread::spawn(move || {
         let heartbeat_store = FileRunStore;
         while heartbeat_active.load(Ordering::Relaxed) {
@@ -328,7 +364,7 @@ struct InternalRunArgs {
 }
 
 fn main() -> ExitCode {
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     let _early_interrupt = PythonBackend::prepare_interrupt_handling();
     let raw_args = std::env::args_os().collect::<Vec<_>>();
     if raw_args.len() == 2 && raw_args[1] == "--build-source-revision" {
@@ -693,7 +729,7 @@ fn main() -> ExitCode {
     // These handlers do not run the Python worker. Let them report their
     // own configuration errors or help recover a broken environment.
     let environment_independent = matches!(cli.command.as_ref(),
-        Some(Command::Discover { .. } | Command::Init { .. } | Command::Config { .. } | Command::Runs { .. }
+        Some(Command::Web { .. } | Command::Discover { .. } | Command::Init { .. } | Command::Config { .. } | Command::Runs { .. }
             | Command::Assembly { command: AssemblyCommand::Show { config_only: true, .. } }
             | Command::Layer { command: LayerCommand::Catalog }
             | Command::Data { command: DataCommand::CsvTemplate { .. } }
@@ -737,6 +773,56 @@ fn main() -> ExitCode {
     }
     if cli.python.is_none() && !historical_export {
         cli.python = path_python_executable();
+    }
+    if let Some(Command::Web {
+        host,
+        port,
+        no_open,
+    }) = &cli.command
+    {
+        let executor: presentation::web::CommandExecutor = Arc::new(|parsed_cli, cmd| {
+            let scoped_app = Application {
+                backend: PythonBackend {
+                    executable: parsed_cli.python.clone().unwrap_or_default(),
+                    timeout: Duration::from_secs(parsed_cli.timeout.unwrap_or(30)),
+                    verbose: parsed_cli.verbose,
+                },
+                runtime_capabilities: std::cell::RefCell::new(None),
+                runtime_declarations: std::cell::RefCell::new(None),
+                variants: Box::new(FileVariantStore),
+                runs: Box::new(FileRunStore),
+                exporter: Box::new(FileArtifactExporter),
+                supervisor: Box::new(NativeRunSupervisor),
+                components: Box::new(FileComponentRegistry),
+                scaffolder: Box::new(FileComponentScaffolder),
+                source_edits: Box::new(FileSourceEditStore),
+                project_config: Box::new(FileProjectConfigStore),
+                project_source_writer: Box::new(FileProjectSourceWriter),
+                previews: Box::new(FilePreviewStore),
+            };
+            run_command(&scoped_app, parsed_cli, cmd)
+        });
+        return match presentation::web::serve(
+            &cli,
+            host,
+            *port,
+            !*no_open,
+            executor,
+            Arc::new(FileProjectConfigStore),
+            Arc::new(FileRunStore),
+        ) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(error) => {
+                let report = Report::error(
+                    "web",
+                    "WEB_SERVER_FAILED",
+                    error,
+                    "检查监听地址或使用 --port 0 自动分配端口。",
+                );
+                display(&report, cli.json);
+                ExitCode::from(report.exit_code() as u8)
+            }
+        };
     }
     let mut app = Application {
         backend: PythonBackend {

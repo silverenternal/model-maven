@@ -4,6 +4,8 @@ use serde_json::Value;
 use std::os::unix::fs::OpenOptionsExt;
 #[cfg(unix)]
 use std::os::unix::process::CommandExt;
+#[cfg(windows)]
+use std::os::windows::process::CommandExt;
 use std::{
     fs::{self, OpenOptions},
     io::Write,
@@ -29,17 +31,79 @@ fn process_identity(pid: u32) -> Option<(String, bool)> {
     ))
 }
 
+#[cfg(windows)]
+struct WinHandle(windows_sys::Win32::Foundation::HANDLE);
+
+#[cfg(windows)]
+impl Drop for WinHandle {
+    fn drop(&mut self) {
+        if !self.0.is_null() {
+            unsafe {
+                windows_sys::Win32::Foundation::CloseHandle(self.0);
+            }
+        }
+    }
+}
+
+#[cfg(windows)]
+fn handle_identity(handle: windows_sys::Win32::Foundation::HANDLE) -> Option<(String, bool)> {
+    use windows_sys::Win32::{
+        Foundation::{FILETIME, STILL_ACTIVE},
+        System::Threading::{GetExitCodeProcess, GetProcessTimes},
+    };
+    let mut creation = FILETIME {
+        dwLowDateTime: 0,
+        dwHighDateTime: 0,
+    };
+    let mut exit = creation;
+    let mut kernel = creation;
+    let mut user = creation;
+    // SAFETY: handle is an open process handle with query-limited access and pointers are valid.
+    if unsafe { GetProcessTimes(handle, &mut creation, &mut exit, &mut kernel, &mut user) } == 0 {
+        return None;
+    }
+    let mut exit_code: u32 = 0;
+    if unsafe { GetExitCodeProcess(handle, &mut exit_code) } == 0 {
+        return None;
+    }
+    let ticks = (u64::from(creation.dwHighDateTime) << 32) | u64::from(creation.dwLowDateTime);
+    Some((format!("win32-{ticks}"), exit_code == STILL_ACTIVE as u32))
+}
+
+#[cfg(windows)]
+fn process_identity(pid: u32) -> Option<(String, bool)> {
+    use windows_sys::Win32::System::Threading::{OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
+    // SAFETY: OpenProcess returns null on failure and does not dereference pointers.
+    let raw = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+    if raw.is_null() {
+        return None;
+    }
+    let guard = WinHandle(raw);
+    handle_identity(guard.0)
+}
+
+#[cfg(windows)]
+pub(crate) fn windows_interrupt_event_name(pid: u32, token: &str) -> Vec<u16> {
+    let clean: String = token
+        .chars()
+        .map(|ch| if ch.is_ascii_alphanumeric() { ch } else { '_' })
+        .collect();
+    format!("Local\\model-maven-interrupt-{pid}-{clean}\0")
+        .encode_utf16()
+        .collect()
+}
+
 impl RunSupervisor for NativeRunSupervisor {
     fn take_user_interrupt(&self) -> bool {
         crate::adapters::python::PythonBackend::take_interrupted()
     }
 
     fn identify(&self, pid: u32) -> Option<String> {
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", windows))]
         {
             process_identity(pid).and_then(|(token, alive)| alive.then_some(token))
         }
-        #[cfg(not(target_os = "linux"))]
+        #[cfg(not(any(target_os = "linux", windows)))]
         {
             let _ = pid;
             None
@@ -55,7 +119,7 @@ impl RunSupervisor for NativeRunSupervisor {
         log_path: &Path,
         register_identity: &mut dyn FnMut(u32, &str) -> Result<(), String>,
     ) -> Result<(), String> {
-        #[cfg(not(target_os = "linux"))]
+        #[cfg(not(any(target_os = "linux", windows)))]
         {
             let _ = (
                 executable,
@@ -65,10 +129,10 @@ impl RunSupervisor for NativeRunSupervisor {
                 log_path,
                 register_identity,
             );
-            return Err("当前构建只在 Linux 提供可验证的脱离终端运行监督。".into());
+            return Err("当前构建只在 Linux 与 Windows 提供可验证的脱离终端运行监督。".into());
         }
 
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", windows))]
         {
             let encoded = serde_json::to_vec(request).map_err(|error| error.to_string())?;
             if encoded.len() > 1024 * 1024 {
@@ -108,7 +172,60 @@ impl RunSupervisor for NativeRunSupervisor {
                     }
                 });
             }
+            #[cfg(windows)]
+            let std_inherit_guard = {
+                use windows_sys::Win32::{
+                    Foundation::{
+                        GetHandleInformation, HANDLE, HANDLE_FLAG_INHERIT, INVALID_HANDLE_VALUE,
+                        SetHandleInformation,
+                    },
+                    System::Console::{
+                        GetStdHandle, STD_ERROR_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE,
+                    },
+                };
+                struct StdInheritGuard(Vec<(HANDLE, u32)>);
+                impl Drop for StdInheritGuard {
+                    fn drop(&mut self) {
+                        for &(handle, flags) in &self.0 {
+                            unsafe {
+                                let _ = SetHandleInformation(
+                                    handle,
+                                    HANDLE_FLAG_INHERIT,
+                                    flags & HANDLE_FLAG_INHERIT,
+                                );
+                            }
+                        }
+                    }
+                }
+                // Prevent the detached child from inheriting the caller's piped stdout/stderr,
+                // which would otherwise block Command::output() / TUI pipes until training ends.
+                let mut saved = Vec::new();
+                for kind in [STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, STD_ERROR_HANDLE] {
+                    unsafe {
+                        let handle = GetStdHandle(kind);
+                        if !handle.is_null() && handle != INVALID_HANDLE_VALUE {
+                            let mut flags = 0;
+                            if GetHandleInformation(handle, &mut flags) != 0
+                                && (flags & HANDLE_FLAG_INHERIT) != 0
+                            {
+                                let _ = SetHandleInformation(handle, HANDLE_FLAG_INHERIT, 0);
+                                saved.push((handle, flags));
+                            }
+                        }
+                    }
+                }
+                StdInheritGuard(saved)
+            };
+            #[cfg(windows)]
+            {
+                use windows_sys::Win32::System::Threading::{
+                    CREATE_NEW_PROCESS_GROUP, CREATE_NO_WINDOW, DETACHED_PROCESS,
+                };
+                command.creation_flags(DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW);
+            }
             let mut child = command.spawn().map_err(|error| error.to_string())?;
+            #[cfg(windows)]
+            drop(std_inherit_guard);
             let pid = child.id();
             let Some((token, alive)) = process_identity(pid) else {
                 let _ = child.kill();
@@ -194,11 +311,11 @@ impl RunSupervisor for NativeRunSupervisor {
     }
 
     fn is_alive(&self, pid: u32, token: &str) -> bool {
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", windows))]
         {
             process_identity(pid).is_some_and(|(actual, alive)| alive && actual == token)
         }
-        #[cfg(not(target_os = "linux"))]
+        #[cfg(not(any(target_os = "linux", windows)))]
         {
             let _ = (pid, token);
             false
@@ -217,7 +334,43 @@ impl RunSupervisor for NativeRunSupervisor {
             }
             Ok(())
         }
-        #[cfg(not(unix))]
+        #[cfg(windows)]
+        {
+            use windows_sys::Win32::System::Threading::{
+                EVENT_MODIFY_STATE, OpenEventW, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
+                PROCESS_TERMINATE, SetEvent, TerminateProcess,
+            };
+            let name = windows_interrupt_event_name(pid, token);
+            // First try cooperative supervisor event signaling so internal-run
+            // records USER_INTERRUPTED cleanly in the run store.
+            let event = unsafe { OpenEventW(EVENT_MODIFY_STATE, 0, name.as_ptr()) };
+            if !event.is_null() {
+                let _event_guard = WinHandle(event);
+                if unsafe { SetEvent(event) } != 0 {
+                    return Ok(());
+                }
+            }
+            // Fallback: verify creation timestamp on the opened handle before termination
+            // so PID reuse cannot hit an unrelated process.
+            let proc_handle = unsafe {
+                OpenProcess(PROCESS_TERMINATE | PROCESS_QUERY_LIMITED_INFORMATION, 0, pid)
+            };
+            if proc_handle.is_null() {
+                return Err(std::io::Error::last_os_error().to_string());
+            }
+            let guard = WinHandle(proc_handle);
+            let Some((actual, alive)) = handle_identity(guard.0) else {
+                return Err("无法核验目标进程身份；未终止进程。".into());
+            };
+            if !alive || actual != token {
+                return Err("运行进程已退出或 PID 身份已变化；未终止进程。".into());
+            }
+            if unsafe { TerminateProcess(guard.0, 1) } == 0 {
+                return Err(std::io::Error::last_os_error().to_string());
+            }
+            Ok(())
+        }
+        #[cfg(not(any(unix, windows)))]
         {
             let _ = (pid, token);
             Err("当前平台不支持受监督运行的信号停止。".into())

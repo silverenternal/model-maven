@@ -27,8 +27,8 @@ impl<B: Backend> Application<B> {
             || cli.if_source_config.is_some() || cli.capture_input_to.is_some() || cli.replay_input_from.is_some() {
             return Report::error(OP, "GENERIC_LOOP_OPTION_UNSUPPORTED", "用户循环不能使用模型输入或源码编辑条件。", "移除输入快照、输入内容和源码编辑条件；恢复时使用 checkpoint 身份保护。 ");
         }
-        if detach && !cfg!(target_os = "linux") {
-            return Report::error(OP, "BACKGROUND_UNAVAILABLE", "当前构建仅在 Linux 支持可验证的后台监督。", "移除 --detach 使用前台运行。 ");
+        if detach && !cfg!(any(target_os = "linux", windows)) {
+            return Report::error(OP, "BACKGROUND_UNAVAILABLE", "当前构建仅在 Linux 与 Windows 支持可验证的后台监督。", "移除 --detach 使用前台运行。 ");
         }
         if request_id.is_some_and(|id| !(16..=64).contains(&id.len()) || !id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')) || (detach && request_id.is_none()) {
             return Report::error(OP, "REQUEST_ID_INVALID", "后台运行需要 16 到 64 位字母、数字或连字符的唯一请求标识。", "使用 --request-id 指定；不要填入敏感信息。 ");

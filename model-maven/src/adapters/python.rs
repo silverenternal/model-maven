@@ -9,6 +9,8 @@ use crate::{
 use serde_json::Value;
 #[cfg(unix)]
 use std::os::unix::{fs::OpenOptionsExt, process::CommandExt};
+#[cfg(windows)]
+use std::os::windows::process::CommandExt;
 use std::{
     io::{Read, Write},
     process::{Command, Stdio},
@@ -21,7 +23,6 @@ use std::{
 };
 
 static INTERRUPTED: AtomicBool = AtomicBool::new(false);
-#[cfg(unix)]
 static PREINSTALLED_INTERRUPT: AtomicBool = AtomicBool::new(false);
 pub struct PythonBackend {
     pub executable: String,
@@ -31,6 +32,16 @@ pub struct PythonBackend {
 #[cfg(unix)]
 extern "C" fn interrupt(_: libc::c_int) {
     INTERRUPTED.store(true, Ordering::Relaxed);
+}
+#[cfg(windows)]
+unsafe extern "system" fn interrupt(event: u32) -> i32 {
+    use windows_sys::Win32::System::Console::{CTRL_BREAK_EVENT, CTRL_C_EVENT};
+    if event == CTRL_C_EVENT || event == CTRL_BREAK_EVENT {
+        INTERRUPTED.store(true, Ordering::Relaxed);
+        1
+    } else {
+        0
+    }
 }
 #[cfg(unix)]
 struct InterruptGuard(libc::sighandler_t);
@@ -54,6 +65,33 @@ impl Drop for InterruptGuard {
     }
 }
 
+#[cfg(windows)]
+struct InterruptGuard(bool);
+#[cfg(windows)]
+impl InterruptGuard {
+    fn install() -> Self {
+        if !PREINSTALLED_INTERRUPT.swap(false, Ordering::Relaxed)
+            && !INTERRUPTED.load(Ordering::Relaxed)
+        {
+            INTERRUPTED.store(false, Ordering::Relaxed);
+        }
+        let installed = unsafe {
+            windows_sys::Win32::System::Console::SetConsoleCtrlHandler(Some(interrupt), 1) != 0
+        };
+        Self(installed)
+    }
+}
+#[cfg(windows)]
+impl Drop for InterruptGuard {
+    fn drop(&mut self) {
+        if self.0 {
+            unsafe {
+                windows_sys::Win32::System::Console::SetConsoleCtrlHandler(Some(interrupt), 0);
+            }
+        }
+    }
+}
+
 #[cfg(unix)]
 pub struct EarlyInterruptGuard(libc::sighandler_t);
 
@@ -67,10 +105,29 @@ impl Drop for EarlyInterruptGuard {
     }
 }
 
+#[cfg(windows)]
+pub struct EarlyInterruptGuard(bool);
+
+#[cfg(windows)]
+impl Drop for EarlyInterruptGuard {
+    fn drop(&mut self) {
+        PREINSTALLED_INTERRUPT.store(false, Ordering::Relaxed);
+        if self.0 {
+            unsafe {
+                windows_sys::Win32::System::Console::SetConsoleCtrlHandler(Some(interrupt), 0);
+            }
+        }
+    }
+}
+
 impl PythonBackend {
     /// Consumes a pending Ctrl+C signal for read-only UI loops that do not run a worker.
     pub fn take_interrupted() -> bool {
         INTERRUPTED.swap(false, Ordering::Relaxed)
+    }
+
+    pub fn request_interrupt() {
+        INTERRUPTED.store(true, Ordering::Relaxed);
     }
 
     #[cfg(unix)]
@@ -80,6 +137,16 @@ impl PythonBackend {
         EarlyInterruptGuard(unsafe {
             libc::signal(libc::SIGINT, interrupt as *const () as libc::sighandler_t)
         })
+    }
+
+    #[cfg(windows)]
+    pub fn prepare_interrupt_handling() -> EarlyInterruptGuard {
+        INTERRUPTED.store(false, Ordering::Relaxed);
+        PREINSTALLED_INTERRUPT.store(true, Ordering::Relaxed);
+        let installed = unsafe {
+            windows_sys::Win32::System::Console::SetConsoleCtrlHandler(Some(interrupt), 1) != 0
+        };
+        EarlyInterruptGuard(installed)
     }
 }
 
@@ -342,18 +409,22 @@ impl Backend for PythonBackend {
             );
         }
         let worker_path = worker_directory.path().join("worker.py");
-        #[cfg(unix)]
+        #[cfg(any(unix, windows))]
         let _interrupt = InterruptGuard::install();
         let mut command = Command::new(executable);
         command
             .arg("-u")
             .arg(&worker_path)
             .env("PYTHONDONTWRITEBYTECODE", "1")
+            .env("PYTHONUTF8", "1")
+            .env("PYTHONIOENCODING", "utf-8")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
         #[cfg(unix)]
         command.process_group(0);
+        #[cfg(windows)]
+        command.creation_flags(windows_sys::Win32::System::Threading::CREATE_NEW_PROCESS_GROUP);
         #[cfg(target_os = "linux")]
         {
             let owner_pid = std::process::id() as libc::pid_t;
@@ -489,6 +560,23 @@ impl Backend for PythonBackend {
                     }
                     #[cfg(not(unix))]
                     {
+                        if !interrupted && request_training_timeout_stop(request) {
+                            eprintln!("训练达到超时，等待步骤边界保存恢复点（最多 10 秒）…");
+                            let cleanup_deadline = Instant::now() + Duration::from_secs(10);
+                            let graceful_status = loop {
+                                match child.try_wait() {
+                                    Ok(Some(status)) => break Some(status),
+                                    Ok(None) if Instant::now() < cleanup_deadline => {
+                                        thread::sleep(Duration::from_millis(20));
+                                    }
+                                    _ => {
+                                        let _ = child.kill();
+                                        break child.wait().ok();
+                                    }
+                                }
+                            };
+                            break graceful_status;
+                        }
                         let _ = child.kill();
                         break child.wait().ok();
                     }

@@ -44,7 +44,9 @@ fn portable_runtime(value: &Value, root: Option<&Path>) -> Result<Value, String>
         }
         if let Some(root) = root {
             let path = root.join(name);
-            if !path.canonicalize().is_ok_and(|resolved| resolved == path && resolved.is_dir()) {
+            if !path.canonicalize().is_ok_and(|resolved| {
+                dunce::simplified(&resolved) == dunce::simplified(&path) && resolved.is_dir()
+            }) {
                 return Err(format!("运行目录不可用或经过符号链接：{name}"));
             }
         }

@@ -2,8 +2,9 @@ use crate::ports::{SourceEditLock, SourceEditRepository};
 use fs2::FileExt;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+use std::ffi::CString;
 use std::{
-    ffi::CString,
     fs::{self, File, OpenOptions},
     io::{self, Write},
     path::{Component, Path, PathBuf},
@@ -239,7 +240,67 @@ fn exchange_paths(left: &Path, right: &Path) -> io::Result<()> {
             Err(io::Error::last_os_error())
         }
     }
-    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStrExt;
+        use windows_sys::Win32::Storage::FileSystem::{
+            MOVEFILE_REPLACE_EXISTING, MoveFileExW, REPLACEFILE_IGNORE_MERGE_ERRORS, ReplaceFileW,
+        };
+
+        fn wide_nul(path: &Path) -> io::Result<Vec<u16>> {
+            let mut wide: Vec<u16> = path.as_os_str().encode_wide().collect();
+            if wide.contains(&0) {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "源码路径包含 NUL。",
+                ));
+            }
+            wide.push(0);
+            Ok(wide)
+        }
+
+        let parent = left.parent().ok_or_else(|| {
+            io::Error::new(io::ErrorKind::InvalidInput, "源码文件缺少父目录。")
+        })?;
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let backup = parent.join(format!(".mm-swap-{}-{nanos}.bak", std::process::id()));
+        let left_w = wide_nul(left)?;
+        let right_w = wide_nul(right)?;
+        let backup_w = wide_nul(&backup)?;
+
+        // Atomically replace `left` with `right` while moving the exact displaced `left`
+        // file to `backup`, then move `backup` into `right` so post-swap digest inspection works.
+        let replaced = unsafe {
+            ReplaceFileW(
+                left_w.as_ptr(),
+                right_w.as_ptr(),
+                backup_w.as_ptr(),
+                REPLACEFILE_IGNORE_MERGE_ERRORS,
+                std::ptr::null(),
+                std::ptr::null(),
+            )
+        };
+        if replaced == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let moved = unsafe {
+            MoveFileExW(
+                backup_w.as_ptr(),
+                right_w.as_ptr(),
+                MOVEFILE_REPLACE_EXISTING,
+            )
+        };
+        if moved == 0 {
+            let err = io::Error::last_os_error();
+            let _ = fs::rename(&backup, right);
+            return Err(err);
+        }
+        Ok(())
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
     {
         let _ = (left, right);
         Err(io::Error::new(
@@ -249,9 +310,10 @@ fn exchange_paths(left: &Path, right: &Path) -> io::Result<()> {
     }
 }
 
-fn preserve_staged_file(mut temporary: tempfile::NamedTempFile, reason: &str) -> String {
-    temporary.disable_cleanup(true);
-    format!("{reason} 保留的冲突版本：{}", temporary.path().display())
+fn preserve_staged_file(temporary: tempfile::TempPath, reason: &str) -> String {
+    let display = temporary.to_path_buf();
+    let _ = temporary.keep();
+    format!("{reason} 保留的冲突版本：{}", display.display())
 }
 
 fn regular_file_digest(path: &Path) -> Option<String> {
@@ -287,17 +349,18 @@ fn write_source(
         .as_file()
         .sync_all()
         .map_err(|error| error.to_string())?;
+    let temporary = temporary.into_temp_path();
     let (_, latest) = checked_source(root, relative)?;
     if digest(&latest) != expected {
         return Err(format!("源码在提交前再次变化，拒绝覆盖：{relative}"));
     }
     let expected_target = digest(contents);
-    exchange_paths(&path, temporary.path())
+    exchange_paths(&path, &temporary)
         .map_err(|error| format!("无法安全比较并替换源码（未覆盖现有文件）：{error}"))?;
 
     // Inspect the exact destination displaced by the atomic exchange. A
     // pathname read before rename cannot close the external-writer race.
-    let displaced_metadata = match fs::symlink_metadata(temporary.path()) {
+    let displaced_metadata = match fs::symlink_metadata(&temporary) {
         Ok(metadata) => metadata,
         Err(error) => {
             return Err(preserve_staged_file(
@@ -311,7 +374,7 @@ fn write_source(
     {
         None
     } else {
-        match fs::read(temporary.path()) {
+        match fs::read(&temporary) {
             Ok(bytes) => Some(digest(&bytes)),
             Err(error) => {
                 return Err(preserve_staged_file(
@@ -324,12 +387,12 @@ fn write_source(
     if displaced_digest.as_deref() != Some(expected) {
         let current_digest = regular_file_digest(&path);
         if current_digest.as_deref() == Some(expected_target.as_str())
-            && exchange_paths(&path, temporary.path()).is_ok()
+            && exchange_paths(&path, &temporary).is_ok()
         {
             // Preserve a newer external replacement if it raced with rollback.
-            let moved_digest = regular_file_digest(temporary.path());
+            let moved_digest = regular_file_digest(&temporary);
             if moved_digest.as_deref() != Some(expected_target.as_str()) {
-                if exchange_paths(&path, temporary.path()).is_err() {
+                if exchange_paths(&path, &temporary).is_err() {
                     return Err(preserve_staged_file(
                         temporary,
                         "检测到并发源码修改；回滚时又有外部替换。",
@@ -869,13 +932,11 @@ impl SourceEditRepository for FileSourceEditStore {
         {
             let before_path = transaction_file_path(&store, &id, "before", index);
             let after_path = transaction_file_path(&store, &id, "after", index);
-            fs::write(&before_path, before).map_err(|error| error.to_string())?;
-            fs::write(&after_path, after).map_err(|error| error.to_string())?;
-            File::open(&before_path)
-                .and_then(|file| file.sync_all())
+            File::create(&before_path)
+                .and_then(|mut file| file.write_all(before).and_then(|()| file.sync_all()))
                 .map_err(|error| error.to_string())?;
-            File::open(&after_path)
-                .and_then(|file| file.sync_all())
+            File::create(&after_path)
+                .and_then(|mut file| file.write_all(after).and_then(|()| file.sync_all()))
                 .map_err(|error| error.to_string())?;
             file_records.push(json!({
                 "path":relative_path,

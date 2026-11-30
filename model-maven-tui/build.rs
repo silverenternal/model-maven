@@ -19,6 +19,13 @@ fn collect(root: &Path, directory: &Path, paths: &mut Vec<PathBuf>) -> io::Resul
 }
 
 fn main() -> io::Result<()> {
+    if env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
+        if env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc") {
+            println!("cargo:rustc-link-arg-bins=/STACK:8388608");
+        } else {
+            println!("cargo:rustc-link-arg-bins=-Wl,--stack,8388608");
+        }
+    }
     let root = PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").ok_or_else(|| io::Error::other("missing manifest directory"))?);
     let mut paths = Vec::new();
     collect(&root, &root.join("lua/model_maven"), &mut paths)?;

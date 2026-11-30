@@ -154,7 +154,7 @@ impl<B: Backend> Application<B> {
                         if !path.is_absolute() {
                             return Report::error(operation, "WORKING_DIRECTORY_INVALID", "运行目录必须是绝对路径。", "选择已有绝对目录。");
                         }
-                        match path.canonicalize() {
+                        match dunce::canonicalize(path) {
                             Ok(path) if path.is_dir() => match path.to_str() {
                                 Some(value) => Some(value.to_owned()),
                                 None => return Report::error(operation, "WORKING_DIRECTORY_INVALID", "运行目录不是有效 UTF-8。", "选择可表示的目录。"),
@@ -175,7 +175,9 @@ impl<B: Backend> Application<B> {
                         && !path.is_absolute() && path.components().all(|part| matches!(part, std::path::Component::Normal(_)))
                         && seen.insert(value);
                     let full = root.join(path);
-                    if !valid || !full.canonicalize().is_ok_and(|resolved| resolved == full && resolved.is_dir()) {
+                    if !valid || !full.canonicalize().is_ok_and(|resolved| {
+                        dunce::simplified(&resolved) == dunce::simplified(&full) && resolved.is_dir()
+                    }) {
                         return Report::error(operation, "IMPORT_ROOTS_INVALID", format!("模块目录无效或不可用：{value}"), "使用不重复、无符号链接的项目内相对目录。");
                     }
                 }

@@ -56,6 +56,33 @@ For an existing Python model, connect its model factory and a representative inp
 
 To open the same workspace inside an existing Neovim or LazyVim session, add the companion checkout as a local plugin and run `:ModelMaven`. The [workspace guide](https://github.com/silverenternal/model-maven-tui/blob/main/docs/unified-workspace-guide.md) explains configuration, navigation and exit; the [existing-project guide](docs/existing-project-adaptation.md) covers adapters and runtime paths. If you have built the private packaged preview locally, installation instructions are in its `dist/local-preview/README.md`.
 
+## Start the embedded WebUI
+
+`m-model` embeds the compiled single-page WebUI (`web/dist`) directly into the binary via `rust-embed`, requiring no runtime Node.js server:
+
+```sh
+# Build the frontend bundle once when compiling from source:
+npm --prefix ../web ci --foreground-scripts
+npm --prefix ../web run build
+cargo build --release --locked
+
+# Launch the local WebUI in your model project directory:
+m-model web
+# Or via the TUI launcher:
+m-model-tui --web
+```
+
+By default, `m-model web` binds strictly to `127.0.0.1` (`--port 0` picks an ephemeral port, or pass `--port <PORT>` / `--no-open`), generates a 256-bit random session token (`X-Model-Maven-Token`), enforces `Host` and `Origin` checks against DNS rebinding and cross-origin requests, and provides:
+
+- **Interactive Graph Studio**: Drag-and-drop DAG authoring (`model-graph.json`), auto-layout, two-phase `graph-plan` / `graph-generate` code preview, and conditional `graph-save` + Python source commit.
+- **Forward Diagnosis & Repair**: Run `model inspect`, `model probe`, and preview/commit `layer set` dimension repairs.
+- **Training & Run Supervision**: Launch `try`, `train`, or `loop-run` (including `--detach` on Linux and Windows), stream live metrics over Server-Sent Events (`/api/v1/runs/{id}/events`), and stop active runs (`runs stop`).
+- **Environment & Doctor**: Inspect runtime capabilities, Python/PyTorch status, and recent project runs.
+
+## Windows native support
+
+On Windows (`x86_64` and `aarch64`), `m-model` supports cooperative Ctrl+C console control handling (`SetConsoleCtrlHandler`), UTF-8 Python worker I/O (`PYTHONUTF8=1`), detached background run supervision (`--detach`, `runs stop`, `runs stop --force`) backed by process creation-time identity tokens (`GetProcessTimes`) and named Win32 events, transactional source file replacement (`ReplaceFileW`), and normalized non-UNC display paths (`dunce`).
+
 ## CLI quick start
 
 Requirements:

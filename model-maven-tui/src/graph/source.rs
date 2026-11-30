@@ -236,19 +236,50 @@ fn read_input(path: &Path, option: &str, locale: Locale) -> io::Result<String> {
     })
 }
 
+fn python_candidates() -> Vec<String> {
+    if let Some(explicit) = std::env::var_os("MODEL_MAVEN_PYTHON") {
+        let value = explicit.to_string_lossy().trim().to_owned();
+        if !value.is_empty() {
+            return vec![value];
+        }
+    }
+    if cfg!(windows) {
+        vec!["python".into(), "python3".into()]
+    } else {
+        vec!["python3".into(), "python".into()]
+    }
+}
+
 fn import(source: &str, config: &str) -> io::Result<Manifest> {
-    let mut parser = Command::new("python3")
-        .args(["-I", "-S", "-B", "-c", include_str!("drifting_source.py")])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|error| {
-            io::Error::new(
+    let candidates = python_candidates();
+    let mut last_error = None;
+    let mut spawned = None;
+    for candidate in &candidates {
+        match Command::new(candidate)
+            .args(["-I", "-S", "-B", "-c", include_str!("drifting_source.py")])
+            .env("PYTHONUTF8", "1")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+        {
+            Ok(child) => {
+                spawned = Some(child);
+                break;
+            }
+            Err(error) => last_error = Some((candidate.as_str(), error)),
+        }
+    }
+    let mut parser = match spawned {
+        Some(child) => child,
+        None => {
+            let (name, error) = last_error.expect("at least one python candidate");
+            return Err(io::Error::new(
                 error.kind(),
-                format!("Cannot start python3 for Drifting source import ({error})"),
-            )
-        })?;
+                format!("Cannot start {name} for Drifting source import ({error})"),
+            ));
+        }
+    };
     let request = serde_json::to_writer(
         parser.stdin.take().expect("piped parser input"),
         &(source, config),

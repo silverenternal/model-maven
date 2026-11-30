@@ -7,5 +7,6 @@ pub mod service;
 pub mod session;
 pub mod session_store;
 pub mod terminal;
+pub mod web;
 pub mod widgets;
 pub mod workbench;

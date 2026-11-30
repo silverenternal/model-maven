@@ -845,6 +845,7 @@ impl<B: Backend> Application<B> {
                 Err(report) => return report,
             },
             Command::Doctor => unreachable!(),
+            Command::Web { .. } => unreachable!("main handles embedded WebUI server"),
             Command::Completions { .. } => unreachable!("main handles shell completion generation"),
             Command::Assembly { .. } => unreachable!(),
             Command::Config { .. } => unreachable!(),
