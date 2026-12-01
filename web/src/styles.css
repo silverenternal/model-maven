@@ -1,39 +1,85 @@
+/* ==========================================================================
+   Model-Maven Design Engineering System
+   - Emil Kowalski Easing & Timing Rules (<300ms UI target, never ease-in)
+   - Transitions.dev Origin-Aware Panel/Gate Transitions + Reduced Motion
+   - React Bits Spotlight Cards, Segmented Pills & Terminal Mono Micro-UI
+   - CLI Appearance Presets: Default (220ms), Compact (140ms), Story (320ms)
+   ========================================================================== */
+
+:root {
+  --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
+  --ease-in-out: cubic-bezier(0.77, 0, 0.175, 1);
+  --ease-drawer: cubic-bezier(0.32, 0.72, 0, 1);
+  --mm-dur: 220ms;
+  --mm-dur-micro: 150ms;
+}
+
+[data-style="compact"] {
+  --mm-dur: 140ms;
+  --mm-dur-micro: 100ms;
+}
+
+[data-style="story"] {
+  --mm-dur: 300ms;
+  --mm-dur-micro: 190ms;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --mm-dur: 0ms !important;
+    --mm-dur-micro: 0ms !important;
+  }
+}
+
+[data-motion="off"] {
+  --mm-dur: 0ms !important;
+  --mm-dur-micro: 0ms !important;
+}
+
 :root,
 [data-theme="dark"] {
-  --mm-bg: #111817;
-  --mm-chrome: #182220;
-  --mm-surface: #1d2927;
-  --mm-surface-hover: #243330;
-  --mm-text: #dde8e2;
-  --mm-secondary: #95aca1;
-  --mm-rule: #2f413c;
+  --mm-bg: #0c1211;
+  --mm-bg-elev: #111918;
+  --mm-chrome: #151f1d;
+  --mm-surface: #1a2624;
+  --mm-surface-hover: #22322f;
+  --mm-text: #e2ede8;
+  --mm-secondary: #8ea89d;
+  --mm-rule: #2a3c37;
   --mm-accent: #7ee0b6;
+  --mm-accent-glow: rgba(126, 224, 182, 0.22);
   --mm-accent-strong: #065f46;
-  --mm-active: #233a32;
+  --mm-active: #1f3730;
   --mm-error: #ff9e91;
   --mm-error-bg: rgba(239, 68, 68, 0.14);
   --mm-warn: #f7cb73;
+  --mm-info: #78b9eb;
   --mm-ok: #7ee0b6;
-  --mm-code-bg: #0d1312;
+  --mm-code-bg: #090e0d;
+  --mm-glass: rgba(17, 25, 24, 0.84);
   color-scheme: dark;
 }
 
 [data-theme="light"] {
-  --mm-bg: #f4f7f6;
-  --mm-chrome: #e7eeeb;
+  --mm-bg: #f3f7f5;
+  --mm-bg-elev: #eaf0ed;
+  --mm-chrome: #e4ece8;
   --mm-surface: #ffffff;
-  --mm-surface-hover: #edf3f0;
-  --mm-text: #182420;
-  --mm-secondary: #496157;
-  --mm-rule: #c8d6ce;
+  --mm-surface-hover: #ebf2ef;
+  --mm-text: #16221e;
+  --mm-secondary: #486056;
+  --mm-rule: #c5d4cc;
   --mm-accent: #06634c;
+  --mm-accent-glow: rgba(6, 99, 76, 0.14);
   --mm-accent-strong: #06634c;
-  --mm-active: #d4e8de;
+  --mm-active: #d3e7dd;
   --mm-error: #9d2f2b;
   --mm-error-bg: rgba(185, 28, 28, 0.09);
   --mm-warn: #925c06;
+  --mm-info: #1d5d90;
   --mm-ok: #06634c;
-  --mm-code-bg: #eef3f1;
+  --mm-code-bg: #edf2f0;
+  --mm-glass: rgba(244, 247, 246, 0.88);
   color-scheme: light;
 }
 
@@ -50,8 +96,9 @@ body,
   background: var(--mm-bg);
   color: var(--mm-text);
   font-family: ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
-  font-size: 14px;
+  font-size: 13.5px;
   line-height: 1.5;
+  -webkit-font-smoothing: antialiased;
 }
 
 code,
@@ -60,6 +107,151 @@ pre,
   font-family: ui-monospace, "Cascadia Mono", "SFMono-Regular", Consolas, "Noto Sans Mono CJK SC", monospace;
 }
 
+/* Transitions.dev t-* portable animations */
+@keyframes tFadeScaleIn {
+  from {
+    opacity: 0;
+    transform: scale(0.965) translateY(6px);
+    filter: blur(4px);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1) translateY(0);
+    filter: blur(0);
+  }
+}
+
+@keyframes tDrawerSlideLeft {
+  from {
+    opacity: 0;
+    transform: translateX(22px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+
+@keyframes tGateExit {
+  from {
+    opacity: 1;
+    transform: scale(1);
+  }
+  to {
+    opacity: 0;
+    transform: scale(1.045);
+    filter: blur(8px);
+  }
+}
+
+.t-panel-enter {
+  animation: tFadeScaleIn var(--mm-dur) var(--ease-out) both;
+}
+
+.t-drawer-enter {
+  animation: tDrawerSlideLeft var(--mm-dur) var(--ease-drawer) both;
+}
+
+/* Penrose 3D Welcome Gate */
+.mm-welcome-gate {
+  position: fixed;
+  inset: 0;
+  z-index: 80;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  background:
+    radial-gradient(circle at 50% 44%, rgba(126, 224, 182, 0.09), transparent 56%),
+    var(--mm-bg);
+  overflow: hidden;
+  transition: opacity var(--mm-dur) var(--ease-out), transform var(--mm-dur) var(--ease-out);
+}
+
+.mm-welcome-gate.exiting {
+  animation: tGateExit var(--mm-dur) var(--ease-out) forwards;
+  pointer-events: none;
+}
+
+.mm-welcome-stage {
+  position: relative;
+  width: min(520px, 88vw);
+  height: min(370px, 52vh);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.mm-braille-overlay {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 14px;
+  line-height: 1.08;
+  letter-spacing: 0.04em;
+  white-space: pre;
+  user-select: none;
+  color: var(--mm-accent);
+  text-shadow: 0 0 14px var(--mm-accent-glow);
+}
+
+.mm-welcome-title {
+  font-size: 26px;
+  font-weight: 700;
+  letter-spacing: -0.03em;
+  margin: 0 0 4px 0;
+  color: var(--mm-text);
+}
+
+.mm-welcome-tagline {
+  margin: 0 0 14px 0;
+  color: var(--mm-secondary);
+  font-size: 14px;
+}
+
+.mm-welcome-enter-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 22px;
+  border-radius: 999px;
+  border: 1px solid var(--mm-accent);
+  background: var(--mm-active);
+  color: var(--mm-accent);
+  font-size: 14px;
+  font-weight: 600;
+  cursor: pointer;
+  box-shadow: 0 0 28px var(--mm-accent-glow);
+  transition: transform var(--mm-dur-micro) var(--ease-out), box-shadow var(--mm-dur-micro) var(--ease-out);
+}
+
+.mm-welcome-enter-btn:hover {
+  transform: translateY(-1px) scale(1.02);
+  box-shadow: 0 0 36px rgba(126, 224, 182, 0.36);
+}
+
+.mm-welcome-enter-btn:active {
+  transform: scale(0.98);
+}
+
+.mm-kbd {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 22px;
+  padding: 1px 6px;
+  border-radius: 4px;
+  border: 1px solid var(--mm-rule);
+  background: var(--mm-code-bg);
+  color: var(--mm-accent);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.4;
+}
+
+/* Main Workbench Shell */
 .mm-app {
   display: flex;
   flex-direction: column;
@@ -71,25 +263,40 @@ pre,
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
-  padding: 8px 16px;
+  gap: 10px;
+  padding: 7px 14px;
   background: var(--mm-chrome);
   border-bottom: 1px solid var(--mm-rule);
   flex-shrink: 0;
+  z-index: 30;
 }
 
 .mm-brand {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 8px;
   min-width: 0;
 }
 
-.mm-logo {
+.mm-logo-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 8px;
+  border-radius: 6px;
+  border: 1px solid transparent;
+  background: transparent;
   font-weight: 700;
   color: var(--mm-accent);
   letter-spacing: -0.02em;
-  font-size: 15px;
+  font-size: 14.5px;
+  cursor: pointer;
+  transition: background var(--mm-dur-micro) var(--ease-out), border-color var(--mm-dur-micro) var(--ease-out);
+}
+
+.mm-logo-btn:hover {
+  background: var(--mm-surface);
+  border-color: var(--mm-rule);
 }
 
 .mm-project-badge {
@@ -99,7 +306,7 @@ pre,
   border: 1px solid var(--mm-rule);
   color: var(--mm-secondary);
   font-size: 12px;
-  max-width: 380px;
+  max-width: 300px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -108,13 +315,13 @@ pre,
 .mm-topbar-actions {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 6px;
   flex-wrap: wrap;
 }
 
 .mm-workspace-body {
   display: grid;
-  grid-template-columns: 200px minmax(0, 1fr);
+  grid-template-columns: 224px minmax(0, 1fr);
   flex: 1;
   min-height: 0;
 }
@@ -122,33 +329,42 @@ pre,
 .mm-sidebar {
   background: var(--mm-chrome);
   border-right: 1px solid var(--mm-rule);
-  padding: 12px 8px;
+  padding: 10px 8px;
   display: flex;
   flex-direction: column;
   justify-content: space-between;
   gap: 8px;
+  overflow-y: auto;
 }
 
 .mm-nav-list {
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: 3px;
 }
 
 .mm-nav-btn {
   display: flex;
   align-items: center;
+  justify-content: space-between;
   gap: 8px;
   width: 100%;
-  padding: 8px 10px;
+  padding: 7px 10px;
   border-radius: 6px;
   border: 1px solid transparent;
   background: transparent;
   color: var(--mm-text);
-  font-size: 13px;
+  font-size: 12.8px;
   text-align: left;
   cursor: pointer;
-  transition: background 0.12s ease;
+  transition: background var(--mm-dur-micro) var(--ease-out), transform var(--mm-dur-micro) var(--ease-out);
+}
+
+.mm-nav-btn-left {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
 }
 
 .mm-nav-btn:hover {
@@ -168,21 +384,62 @@ pre,
   min-width: 0;
   min-height: 0;
   overflow: auto;
+  position: relative;
+}
+
+/* React Bits Inspired Spotlight Card & Segmented Controls */
+.mm-segmented {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 3px;
+  border-radius: 7px;
+  background: var(--mm-code-bg);
+  border: 1px solid var(--mm-rule);
+}
+
+.mm-seg-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 9px;
+  border-radius: 5px;
+  border: none;
+  background: transparent;
+  color: var(--mm-secondary);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background var(--mm-dur-micro) var(--ease-out), color var(--mm-dur-micro) var(--ease-out);
+}
+
+.mm-seg-btn:hover {
+  color: var(--mm-text);
+}
+
+.mm-seg-btn.active {
+  background: var(--mm-active);
+  color: var(--mm-accent);
+  font-weight: 600;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.25);
 }
 
 .mm-btn {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  padding: 6px 12px;
+  padding: 5px 11px;
   border-radius: 5px;
   border: 1px solid var(--mm-rule);
   background: var(--mm-surface);
   color: var(--mm-text);
-  font-size: 12.5px;
+  font-size: 12.2px;
   font-weight: 500;
   cursor: pointer;
-  transition: background 0.12s, border-color 0.12s;
+  transition:
+    background var(--mm-dur-micro) var(--ease-out),
+    border-color var(--mm-dur-micro) var(--ease-out),
+    transform var(--mm-dur-micro) var(--ease-out);
 }
 
 .mm-btn:hover:not(:disabled) {
@@ -190,8 +447,12 @@ pre,
   border-color: var(--mm-accent);
 }
 
+.mm-btn:active:not(:disabled) {
+  transform: scale(0.975);
+}
+
 .mm-btn:disabled {
-  opacity: 0.5;
+  opacity: 0.48;
   cursor: not-allowed;
 }
 
@@ -215,8 +476,9 @@ pre,
   border: 1px solid var(--mm-rule);
   border-radius: 5px;
   padding: 6px 9px;
-  font-size: 13px;
+  font-size: 12.8px;
   width: 100%;
+  transition: border-color var(--mm-dur-micro) ease;
 }
 
 .mm-input:focus,
@@ -230,7 +492,8 @@ pre,
   background: var(--mm-surface);
   border: 1px solid var(--mm-rule);
   border-radius: 8px;
-  padding: 14px 16px;
+  padding: 13px 15px;
+  transition: border-color var(--mm-dur-micro) ease;
 }
 
 .mm-card-header {
@@ -243,7 +506,7 @@ pre,
 
 .mm-card-title {
   margin: 0;
-  font-size: 14px;
+  font-size: 13.8px;
   font-weight: 600;
 }
 
@@ -253,7 +516,7 @@ pre,
   gap: 4px;
   padding: 2px 7px;
   border-radius: 999px;
-  font-size: 11.5px;
+  font-size: 11px;
   font-weight: 600;
   border: 1px solid var(--mm-rule);
   background: var(--mm-chrome);
@@ -277,10 +540,15 @@ pre,
   border-color: var(--mm-warn);
 }
 
-/* Graph Studio Split Layout */
+.mm-pill-info {
+  color: var(--mm-info);
+  border-color: var(--mm-info);
+}
+
+/* Graph Studio 6-in-1 Split Layout */
 .mm-studio {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 340px;
+  grid-template-columns: minmax(0, 1fr) 365px;
   height: 100%;
   min-height: 0;
 }
@@ -288,102 +556,221 @@ pre,
 .mm-canvas-wrap {
   position: relative;
   height: 100%;
-  min-height: 480px;
-  background: var(--mm-bg);
+  min-height: 520px;
+  background:
+    radial-gradient(circle at 50% 45%, rgba(126, 224, 182, 0.055), transparent 68%),
+    var(--mm-bg);
+  overflow: hidden;
 }
 
 .mm-canvas-toolbar {
   position: absolute;
-  top: 12px;
-  left: 12px;
-  right: 12px;
-  z-index: 10;
+  top: 10px;
+  left: 10px;
+  right: 10px;
+  z-index: 15;
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  pointer-events: none;
   flex-wrap: wrap;
-}
-
-.mm-canvas-toolbar > * {
-  pointer-events: auto;
+  pointer-events: none;
 }
 
 .mm-toolbar-group {
   display: flex;
   align-items: center;
   gap: 6px;
-  background: var(--mm-chrome);
-  border: 1px solid var(--mm-rule);
   padding: 5px 8px;
+  border-radius: 8px;
+  background: var(--mm-glass);
+  backdrop-filter: blur(10px);
+  border: 1px solid var(--mm-rule);
+  pointer-events: auto;
+  flex-wrap: wrap;
+}
+
+.mm-hud-bottom {
+  position: absolute;
+  bottom: 10px;
+  left: 10px;
+  right: 10px;
+  z-index: 14;
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 10px;
+  pointer-events: none;
+}
+
+.mm-hud-badge {
+  padding: 6px 10px;
   border-radius: 7px;
-  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.22);
+  background: var(--mm-glass);
+  backdrop-filter: blur(10px);
+  border: 1px solid var(--mm-rule);
+  font-size: 11.5px;
+  color: var(--mm-secondary);
+  pointer-events: auto;
 }
 
 .mm-inspector {
   background: var(--mm-chrome);
   border-left: 1px solid var(--mm-rule);
-  padding: 14px;
+  padding: 13px;
   overflow-y: auto;
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: 11px;
 }
 
-/* Custom Operator Node for React Flow */
+/* 2D Custom React Flow Operator Nodes */
 .mm-op-node {
-  min-width: 185px;
+  min-width: 176px;
+  border-radius: 7px;
   background: var(--mm-surface);
   border: 1.5px solid var(--mm-rule);
-  border-radius: 8px;
-  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.18);
   color: var(--mm-text);
-  font-size: 12px;
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.28);
   overflow: hidden;
+  transition: border-color var(--mm-dur-micro) var(--ease-out);
 }
 
 .mm-op-node.selected {
   border-color: var(--mm-accent);
-  box-shadow: 0 0 0 2px var(--mm-active);
+  box-shadow: 0 0 0 2px rgba(126, 224, 182, 0.25);
 }
 
 .mm-op-node.fault {
   border-color: var(--mm-error);
-  box-shadow: 0 0 0 3px var(--mm-error-bg);
+  box-shadow: 0 0 0 2px rgba(255, 158, 145, 0.28);
 }
 
 .mm-op-node-head {
+  padding: 5px 10px;
+  background: var(--mm-chrome);
+  border-bottom: 1px solid var(--mm-rule);
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
-  padding: 6px 10px;
-  background: var(--mm-chrome);
-  border-bottom: 1px solid var(--mm-rule);
+  gap: 6px;
+  font-size: 11px;
 }
 
 .mm-op-kind {
   font-weight: 700;
   color: var(--mm-accent);
-  font-size: 11.5px;
 }
 
 .mm-op-body {
   padding: 7px 10px;
-  display: flex;
-  flex-direction: column;
-  gap: 3px;
 }
 
 .mm-op-id {
   font-weight: 600;
-  word-break: break-all;
+  font-size: 12.5px;
+  margin-bottom: 2px;
 }
 
 .mm-op-meta {
-  color: var(--mm-secondary);
   font-size: 11px;
+  color: var(--mm-secondary);
+}
+
+/* Matrix Port View */
+.mm-matrix-wrap {
+  padding: 64px 16px 18px 16px;
+  height: 100%;
+  overflow: auto;
+}
+
+.mm-matrix-table {
+  border-collapse: collapse;
+  font-size: 11.5px;
+}
+
+.mm-matrix-table th,
+.mm-matrix-table td {
+  border: 1px solid var(--mm-rule);
+  padding: 5px 8px;
+  text-align: center;
+}
+
+.mm-matrix-cell {
+  cursor: pointer;
+  min-width: 46px;
+  transition: background var(--mm-dur-micro) ease;
+}
+
+.mm-matrix-cell:hover {
+  background: var(--mm-surface-hover);
+}
+
+/* Modals, Command Palette & Drawers */
+.mm-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 90;
+  background: rgba(5, 10, 9, 0.62);
+  backdrop-filter: blur(4px);
+  display: flex;
+  align-items: flex-start;
+  justify-content: center;
+  padding-top: 9vh;
+}
+
+.mm-palette {
+  width: min(680px, 92vw);
+  max-height: 78vh;
+  background: var(--mm-chrome);
+  border: 1px solid var(--mm-accent);
+  border-radius: 10px;
+  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.55);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.mm-palette-list {
+  overflow-y: auto;
+  padding: 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.mm-palette-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 8px 11px;
+  border-radius: 6px;
+  border: none;
+  background: transparent;
+  color: var(--mm-text);
+  cursor: pointer;
+  text-align: left;
+}
+
+.mm-palette-item:hover,
+.mm-palette-item.active {
+  background: var(--mm-active);
+  color: var(--mm-accent);
+}
+
+/* Panels Grid & Tables */
+.mm-page {
+  padding: 16px 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.mm-grid-2 {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(330px, 1fr));
+  gap: 14px;
 }
 
 .mm-code-block {
@@ -391,54 +778,59 @@ pre,
   border: 1px solid var(--mm-rule);
   border-radius: 6px;
   padding: 10px 12px;
-  overflow-x: auto;
   font-size: 12px;
   line-height: 1.45;
+  overflow-x: auto;
   margin: 0;
-  max-height: 280px;
-  overflow-y: auto;
+  white-space: pre-wrap;
+  word-break: break-word;
 }
 
 .mm-axis-bar-row {
-  display: grid;
-  grid-template-columns: 90px minmax(0, 1fr) 64px;
+  display: flex;
   align-items: center;
   gap: 10px;
   margin: 6px 0;
 }
 
-.mm-axis-track {
+.mm-axis-bar-track {
+  flex: 1;
   height: 14px;
   background: var(--mm-code-bg);
-  border: 1px solid var(--mm-rule);
   border-radius: 4px;
+  border: 1px solid var(--mm-rule);
   overflow: hidden;
 }
 
-.mm-axis-fill {
+.mm-axis-bar-fill {
   height: 100%;
-  background: var(--mm-accent);
-  transition: width 0.25s ease;
+  transition: width var(--mm-dur) var(--ease-in-out);
 }
 
-.mm-axis-fill.mismatch {
-  background: var(--mm-error);
+.mm-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12.2px;
 }
 
-.mm-grid-2 {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(320px, 1fr));
-  gap: 14px;
+.mm-table th,
+.mm-table td {
+  padding: 7px 10px;
+  border-bottom: 1px solid var(--mm-rule);
+  text-align: left;
 }
 
-.mm-page-pad {
-  padding: 16px 20px;
-  display: flex;
-  flex-direction: column;
-  gap: 16px;
+.mm-table th {
+  color: var(--mm-secondary);
+  font-weight: 600;
+  font-size: 11.5px;
 }
 
-@media (max-width: 900px) {
+.mm-table tr:hover td {
+  background: var(--mm-surface-hover);
+}
+
+@media (max-width: 960px) {
   .mm-workspace-body {
     grid-template-columns: 1fr;
   }

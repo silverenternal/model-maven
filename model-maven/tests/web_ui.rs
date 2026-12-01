@@ -246,4 +246,105 @@ fn embedded_webui_enforces_loopback_csrf_security_and_executes_graph_workflow() 
     assert!(project.path().join("model-graph.json").is_file());
     let py_source = fs::read_to_string(project.path().join("web_generated_model.py")).unwrap();
     assert!(py_source.contains("Linear"), "{py_source}");
+
+    // 7. Workspace now reports project_state == "configured" for Penrose Welcome Gate
+    let (_, _, ws_after_bytes) = raw_http_request(
+        port,
+        "GET",
+        "/api/v1/workspace",
+        &valid_host,
+        &[("X-Model-Maven-Token", &token)],
+        None,
+    );
+    let ws_after: Value = serde_json::from_slice(&ws_after_bytes).unwrap();
+    assert_eq!(ws_after["project_state"], "configured");
+
+    // 8. CLI 28-key parity actions (data_presets, component_list, supervise_rules, scaffold_custom preview, cli argv)
+    for action_payload in [
+        json!({ "kind": "data_presets", "query": "resnet" }),
+        json!({ "kind": "component_list" }),
+        json!({ "kind": "supervise_rules" }),
+        json!({ "kind": "scaffold_custom", "inputs": ["x=16"], "outputs": ["y=4:ce"], "apply": false }),
+        json!({ "kind": "cli", "argv": ["data", "presets", "tiny"] }),
+    ] {
+        let body_vec = serde_json::to_vec(&action_payload).unwrap();
+        let (act_status, _, act_resp) = raw_http_request(
+            port,
+            "POST",
+            "/api/v1/action",
+            &valid_host,
+            &[
+                ("X-Model-Maven-Token", &token),
+                ("Content-Type", "application/json"),
+            ],
+            Some(&body_vec),
+        );
+        assert_eq!(act_status, 200);
+        let parsed: Value = serde_json::from_slice(&act_resp).unwrap();
+        assert_eq!(
+            parsed["status"], "success",
+            "action {action_payload} failed: {parsed:#}"
+        );
+    }
+
+    // 9. Guarded CLI argv rejects recursive `web` and interactive-only `model supervise guide`
+    let forbidden_web = serde_json::to_vec(&json!({ "kind": "cli", "argv": ["web"] })).unwrap();
+    let (_, _, fb_resp) = raw_http_request(
+        port,
+        "POST",
+        "/api/v1/action",
+        &valid_host,
+        &[
+            ("X-Model-Maven-Token", &token),
+            ("Content-Type", "application/json"),
+        ],
+        Some(&forbidden_web),
+    );
+    let fb_val: Value = serde_json::from_slice(&fb_resp).unwrap();
+    assert_eq!(fb_val["diagnostics"][0]["code"], "CLI_SUBCOMMAND_FORBIDDEN");
+
+    let forbidden_tty = serde_json::to_vec(
+        &json!({ "kind": "cli", "argv": ["model", "supervise", "guide"] }),
+    )
+    .unwrap();
+    let (_, _, tty_resp) = raw_http_request(
+        port,
+        "POST",
+        "/api/v1/action",
+        &valid_host,
+        &[
+            ("X-Model-Maven-Token", &token),
+            ("Content-Type", "application/json"),
+        ],
+        Some(&forbidden_tty),
+    );
+    let tty_val: Value = serde_json::from_slice(&tty_resp).unwrap();
+    assert_eq!(tty_val["diagnostics"][0]["code"], "CLI_TTY_ONLY");
+
+    // 10. Artifact endpoint serves files inside .model-maven/ and blocks outside files
+    let mm_dir = project.path().join(".model-maven");
+    fs::create_dir_all(&mm_dir).unwrap();
+    fs::write(mm_dir.join("preview.html"), "<html><body>preview-ok</body></html>").unwrap();
+    fs::write(project.path().join("secret.txt"), "top-secret").unwrap();
+
+    let (art_ok_status, _, art_ok_body) = raw_http_request(
+        port,
+        "GET",
+        "/api/v1/artifact?path=.model-maven/preview.html",
+        &valid_host,
+        &[("X-Model-Maven-Token", &token)],
+        None,
+    );
+    assert_eq!(art_ok_status, 200);
+    assert!(String::from_utf8_lossy(&art_ok_body).contains("preview-ok"));
+
+    let (art_deny_status, _, _) = raw_http_request(
+        port,
+        "GET",
+        "/api/v1/artifact?path=secret.txt",
+        &valid_host,
+        &[("X-Model-Maven-Token", &token)],
+        None,
+    );
+    assert_eq!(art_deny_status, 403);
 }

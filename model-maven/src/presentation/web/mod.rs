@@ -204,7 +204,7 @@ async fn serve_index(State(ctx): State<WebServerContext>) -> Response {
             (header::CACHE_CONTROL, "no-store"),
             (
                 header::CONTENT_SECURITY_POLICY,
-                "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self'",
+                "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self'; media-src 'self' blob:; worker-src 'self' blob:; frame-src 'self'",
             ),
         ],
         injected,
@@ -289,6 +289,27 @@ async fn get_workspace(State(ctx): State<WebServerContext>) -> impl IntoResponse
             Err(_) => (None, None),
         };
 
+        let recipe_path = root.join("model-maven.json");
+        let (model_recipe, model_recipe_sha256) = match fs::read(&recipe_path) {
+            Ok(bytes) => {
+                let sha = sha256_hex(&bytes);
+                let parsed = serde_json::from_slice::<Value>(&bytes).ok();
+                (parsed, Some(sha))
+            }
+            Err(_) => (None, None),
+        };
+
+        let project_name = root
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "workspace".into());
+
+        let project_state = if project_config.is_some() || model_graph.is_some() || model_recipe.is_some() {
+            "configured"
+        } else {
+            "unconfigured"
+        };
+
         let variants_report = invoke_args(&ctx, &[], &["variant".into(), "list".into()]);
         let variants = variants_report.data["variants"]
             .as_array()
@@ -305,12 +326,16 @@ async fn get_workspace(State(ctx): State<WebServerContext>) -> impl IntoResponse
 
         json!({
             "project_root": dunce::simplified(root).display().to_string(),
+            "project_name": project_name,
+            "project_state": project_state,
             "platform": std::env::consts::OS,
             "python_executable": ctx.base_cli.python,
             "project_config": project_config,
             "config_revision": config_revision,
             "model_graph": model_graph,
             "model_graph_sha256": model_graph_sha256,
+            "model_recipe": model_recipe,
+            "model_recipe_sha256": model_recipe_sha256,
             "variants": variants,
             "recent_runs": recent_runs,
         })
@@ -346,14 +371,24 @@ async fn get_layer_catalog(State(ctx): State<WebServerContext>) -> impl IntoResp
 #[derive(Deserialize)]
 struct ActionRequest {
     kind: String,
+    argv: Option<Vec<String>>,
     model: Option<String>,
     batch: Option<String>,
+    dataset: Option<String>,
     loss: Option<String>,
     variant: Option<String>,
+    source_variant: Option<String>,
+    dest_variant: Option<String>,
     path: Option<String>,
+    parent: Option<String>,
+    name: Option<String>,
+    layer_type: Option<String>,
+    component: Option<String>,
+    strategy: Option<String>,
     params: Option<serde_json::Map<String, Value>>,
     target: Option<String>,
     dry_run: Option<bool>,
+    local: Option<bool>,
     training_mode: Option<String>,
     step: Option<String>,
     loop_entry: Option<String>,
@@ -362,7 +397,67 @@ struct ActionRequest {
     detach: Option<bool>,
     request_id: Option<String>,
     run_id: Option<String>,
+    right_run_id: Option<String>,
     force: Option<bool>,
+    preset: Option<String>,
+    data_dir: Option<String>,
+    apply: Option<bool>,
+    if_plan: Option<String>,
+    inputs: Option<Vec<String>>,
+    outputs: Option<Vec<String>>,
+    routes: Option<Vec<String>>,
+    slot: Option<String>,
+    port: Option<String>,
+    role: Option<String>,
+    meaning: Option<String>,
+    mark_id: Option<String>,
+    rule_id: Option<String>,
+    rule_kind: Option<String>,
+    rule_mode: Option<String>,
+    min: Option<f64>,
+    max: Option<f64>,
+    weight: Option<f64>,
+    split: Option<String>,
+    query: Option<String>,
+    evaluator: Option<String>,
+    export_dir: Option<String>,
+}
+
+fn validate_cli_argv(raw: &[String]) -> Result<Vec<String>, Report> {
+    let cleaned: Vec<String> = raw
+        .iter()
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty())
+        .collect();
+    let Some(first) = cleaned.first().map(|s| s.as_str()) else {
+        return Err(Report::error(
+            "web",
+            "CLI_SUBCOMMAND_REQUIRED",
+            "Missing CLI subcommand in argv.",
+            "",
+        ));
+    };
+    if matches!(first, "web" | "completions" | "workspace") || first.starts_with('-') {
+        return Err(Report::error(
+            "web",
+            "CLI_SUBCOMMAND_FORBIDDEN",
+            format!("Subcommand '{first}' cannot be invoked from WebUI."),
+            "",
+        ));
+    }
+    if cleaned.len() >= 3
+        && cleaned[0] == "model"
+        && cleaned[1] == "supervise"
+        && cleaned[2] == "guide"
+    {
+        return Err(Report::error(
+            "web",
+            "CLI_TTY_ONLY",
+            "`model supervise guide` is interactive TTY-only; use structured mark and rule actions.",
+            "",
+        ));
+    }
+    Ok(cleaned)
 }
 
 async fn post_action(
@@ -377,6 +472,13 @@ async fn post_action(
         }
         let mut args: Vec<String> = Vec::new();
         match req.kind.as_str() {
+            "cli" => {
+                let raw = req.argv.unwrap_or_default();
+                match validate_cli_argv(&raw) {
+                    Ok(valid) => args = valid,
+                    Err(err_report) => return err_report,
+                }
+            }
             "init" => {
                 args.push("init".into());
                 if let Some(m) = req.model.as_deref().filter(|s| !s.is_empty()) {
@@ -389,14 +491,62 @@ async fn post_action(
                     args.push("--dry-run".into());
                 }
             }
+            "create_preset" => {
+                args.push("create".into());
+                if let Some(p) = req.preset.as_deref().filter(|s| !s.is_empty()) {
+                    args.extend(["--preset".into(), p.to_owned()]);
+                }
+                if let Some(d) = req.data_dir.as_deref().filter(|s| !s.is_empty()) {
+                    args.extend(["--data".into(), d.to_owned()]);
+                }
+                if req.apply == Some(true) {
+                    args.push("--apply".into());
+                    if let Some(plan) = req.if_plan.as_deref().filter(|s| !s.is_empty()) {
+                        args.extend(["--if-plan".into(), plan.to_owned()]);
+                    }
+                }
+            }
+            "scaffold_custom" => {
+                args.extend(["scaffold".into(), "--write-recipe".into()]);
+                if let Some(inputs) = &req.inputs {
+                    for item in inputs.iter().filter(|s| !s.trim().is_empty()) {
+                        args.extend(["--input".into(), item.trim().to_owned()]);
+                    }
+                }
+                if let Some(routes) = &req.routes {
+                    for r in routes.iter().filter(|s| !s.trim().is_empty()) {
+                        args.extend(["--route".into(), r.trim().to_owned()]);
+                    }
+                }
+                if let Some(outputs) = &req.outputs {
+                    for o in outputs.iter().filter(|s| !s.trim().is_empty()) {
+                        args.extend(["--output".into(), o.trim().to_owned()]);
+                    }
+                }
+                if req.apply == Some(true) {
+                    args.push("--apply".into());
+                    if let Some(plan) = req.if_plan.as_deref().filter(|s| !s.is_empty()) {
+                        args.extend(["--if-plan".into(), plan.to_owned()]);
+                    }
+                }
+            }
             "inspect" => {
                 args.extend(["model".into(), "inspect".into()]);
+                if let Some(p) = req.path.as_deref().filter(|s| !s.is_empty()) {
+                    args.push(p.to_owned());
+                }
                 if let Some(m) = req.model.as_deref().filter(|s| !s.is_empty()) {
                     args.extend(["--model".into(), m.to_owned()]);
                 }
             }
             "probe" => {
                 args.extend(["model".into(), "probe".into()]);
+                if let Some(p) = req.path.as_deref().filter(|s| !s.is_empty()) {
+                    args.push(p.to_owned());
+                    if req.local == Some(true) {
+                        args.push("--local".into());
+                    }
+                }
                 if let Some(m) = req.model.as_deref().filter(|s| !s.is_empty()) {
                     args.extend(["--model".into(), m.to_owned()]);
                 }
@@ -418,6 +568,18 @@ async fn post_action(
             }
             "layer_list" => {
                 args.extend(["layer".into(), "list".into()]);
+                if let Some(q) = req.query.as_deref().filter(|s| !s.is_empty()) {
+                    args.extend(["--search".into(), q.to_owned()]);
+                }
+                if let Some(m) = req.model.as_deref().filter(|s| !s.is_empty()) {
+                    args.extend(["--model".into(), m.to_owned()]);
+                }
+            }
+            "layer_show" => {
+                let Some(path) = req.path.as_deref().filter(|s| !s.is_empty()) else {
+                    return Report::error("layer_show", "LAYER_PATH_REQUIRED", "Missing layer path.", "");
+                };
+                args.extend(["layer".into(), "show".into(), path.to_owned()]);
                 if let Some(m) = req.model.as_deref().filter(|s| !s.is_empty()) {
                     args.extend(["--model".into(), m.to_owned()]);
                 }
@@ -446,14 +608,314 @@ async fn post_action(
                     args.push("--dry-run".into());
                 }
             }
+            "layer_add" => {
+                let Some(parent) = req.parent.as_deref().filter(|s| !s.is_empty()) else {
+                    return Report::error("edit", "PARENT_REQUIRED", "Missing container parent path.", "");
+                };
+                args.extend(["layer".into(), "add".into(), "--parent".into(), parent.to_owned()]);
+                if let Some(name) = req.name.as_deref().filter(|s| !s.is_empty()) {
+                    args.extend(["--name".into(), name.to_owned()]);
+                }
+                if let Some(lt) = req.layer_type.as_deref().filter(|s| !s.is_empty()) {
+                    args.extend(["--type".into(), lt.to_owned()]);
+                } else if let Some(comp) = req.component.as_deref().filter(|s| !s.is_empty()) {
+                    args.extend(["--component".into(), comp.to_owned()]);
+                }
+                if let Some(params) = &req.params {
+                    for (k, v) in params {
+                        args.extend(["--param".into(), format!("{k}={v}")]);
+                    }
+                }
+                if let Some(m) = req.model.as_deref().filter(|s| !s.is_empty()) {
+                    args.extend(["--model".into(), m.to_owned()]);
+                }
+                if let Some(b) = req.batch.as_deref().filter(|s| !s.is_empty()) {
+                    args.extend(["--batch".into(), b.to_owned()]);
+                }
+                if req.target.as_deref() == Some("source") {
+                    args.extend(["--target".into(), "source".into()]);
+                }
+                if req.dry_run.unwrap_or(true) {
+                    args.push("--dry-run".into());
+                }
+            }
+            "layer_replace" => {
+                let Some(path) = req.path.as_deref().filter(|s| !s.is_empty()) else {
+                    return Report::error("edit", "LAYER_PATH_REQUIRED", "Missing layer path.", "");
+                };
+                args.extend(["layer".into(), "replace".into(), path.to_owned()]);
+                if let Some(lt) = req.layer_type.as_deref().filter(|s| !s.is_empty()) {
+                    args.extend(["--type".into(), lt.to_owned()]);
+                } else if let Some(comp) = req.component.as_deref().filter(|s| !s.is_empty()) {
+                    args.extend(["--component".into(), comp.to_owned()]);
+                }
+                if let Some(params) = &req.params {
+                    for (k, v) in params {
+                        args.extend(["--param".into(), format!("{k}={v}")]);
+                    }
+                }
+                if let Some(m) = req.model.as_deref().filter(|s| !s.is_empty()) {
+                    args.extend(["--model".into(), m.to_owned()]);
+                }
+                if let Some(b) = req.batch.as_deref().filter(|s| !s.is_empty()) {
+                    args.extend(["--batch".into(), b.to_owned()]);
+                }
+                if req.target.as_deref() == Some("source") {
+                    args.extend(["--target".into(), "source".into()]);
+                }
+                if req.dry_run.unwrap_or(true) {
+                    args.push("--dry-run".into());
+                }
+            }
+            "layer_remove" => {
+                let Some(path) = req.path.as_deref().filter(|s| !s.is_empty()) else {
+                    return Report::error("edit", "LAYER_PATH_REQUIRED", "Missing layer path.", "");
+                };
+                args.extend(["layer".into(), "remove".into(), path.to_owned()]);
+                if let Some(st) = req.strategy.as_deref().filter(|s| !s.is_empty()) {
+                    args.extend(["--strategy".into(), st.to_owned()]);
+                }
+                if let Some(m) = req.model.as_deref().filter(|s| !s.is_empty()) {
+                    args.extend(["--model".into(), m.to_owned()]);
+                }
+                if let Some(b) = req.batch.as_deref().filter(|s| !s.is_empty()) {
+                    args.extend(["--batch".into(), b.to_owned()]);
+                }
+                if req.target.as_deref() == Some("source") {
+                    args.extend(["--target".into(), "source".into()]);
+                }
+                if req.dry_run.unwrap_or(true) {
+                    args.push("--dry-run".into());
+                }
+            }
+            "layer_undo" | "layer_redo" => {
+                let sub = if req.kind == "layer_undo" { "undo" } else { "redo" };
+                args.extend(["layer".into(), sub.into()]);
+                if req.target.as_deref() == Some("source") {
+                    args.extend(["--target".into(), "source".into()]);
+                }
+                if req.dry_run == Some(true) {
+                    args.push("--dry-run".into());
+                }
+            }
+            "assembly_show" => {
+                args.extend(["assembly".into(), "show".into()]);
+                if let Some(m) = req.model.as_deref().filter(|s| !s.is_empty()) {
+                    args.extend(["--model".into(), m.to_owned()]);
+                }
+                if let Some(b) = req.batch.as_deref().filter(|s| !s.is_empty()) {
+                    args.extend(["--batch".into(), b.to_owned()]);
+                }
+            }
+            "assembly_set" => {
+                let Some(slot) = req.slot.as_deref().filter(|s| !s.is_empty()) else {
+                    return Report::error("assembly_set", "SLOT_REQUIRED", "Missing assembly slot.", "");
+                };
+                args.extend(["assembly".into(), "set".into(), slot.to_owned()]);
+                if let Some(comp) = req.component.as_deref().filter(|s| !s.is_empty()) {
+                    args.extend(["--component".into(), comp.to_owned()]);
+                } else if let Some(m) = req.model.as_deref().filter(|s| !s.is_empty()) {
+                    args.extend(["--factory".into(), m.to_owned()]);
+                }
+                if req.dry_run.unwrap_or(true) {
+                    args.push("--dry-run".into());
+                }
+            }
+            "component_list" => {
+                args.extend(["component".into(), "list".into()]);
+                if let Some(q) = req.query.as_deref().filter(|s| !s.is_empty()) {
+                    args.extend(["--query".into(), q.to_owned()]);
+                }
+            }
+            "component_discover" => {
+                args.extend(["component".into(), "discover".into()]);
+            }
+            "data_presets" => {
+                args.extend(["data".into(), "presets".into()]);
+                if let Some(q) = req.query.as_deref().filter(|s| !s.is_empty()) {
+                    args.push(q.to_owned());
+                }
+            }
+            "data_preview" => {
+                args.extend(["data".into(), "preview".into()]);
+                if let Some(ds) = req.dataset.as_deref().filter(|s| !s.is_empty()) {
+                    args.extend(["--dataset".into(), ds.to_owned()]);
+                } else if let Some(b) = req.batch.as_deref().filter(|s| !s.is_empty()) {
+                    args.extend(["--batch".into(), b.to_owned()]);
+                }
+                if let Some(sp) = req.split.as_deref().filter(|s| !s.is_empty()) {
+                    args.extend(["--split".into(), sp.to_owned()]);
+                }
+            }
+            "augment_list" => {
+                args.extend(["augment".into(), "list".into()]);
+                if let Some(sp) = req.split.as_deref().filter(|s| !s.is_empty()) {
+                    args.extend(["--split".into(), sp.to_owned()]);
+                }
+            }
+            "marks_list" => {
+                args.extend(["model".into(), "marks".into()]);
+                if let Some(m) = req.model.as_deref().filter(|s| !s.is_empty()) {
+                    args.extend(["--model".into(), m.to_owned()]);
+                }
+            }
+            "mark_port" => {
+                let (Some(p), Some(port), Some(role), Some(meaning)) = (
+                    req.path.as_deref().filter(|s| !s.is_empty()),
+                    req.port.as_deref().filter(|s| !s.is_empty()),
+                    req.role.as_deref().filter(|s| !s.is_empty()),
+                    req.meaning.as_deref().filter(|s| !s.is_empty()),
+                ) else {
+                    return Report::error(
+                        "mark",
+                        "MARK_FIELDS_REQUIRED",
+                        "path, port, role, and meaning are required.",
+                        "",
+                    );
+                };
+                args.extend([
+                    "model".into(),
+                    "mark".into(),
+                    "--path".into(),
+                    p.to_owned(),
+                    "--port".into(),
+                    port.to_owned(),
+                    "--role".into(),
+                    role.to_owned(),
+                    "--meaning".into(),
+                    meaning.to_owned(),
+                ]);
+                if let Some(m) = req.model.as_deref().filter(|s| !s.is_empty()) {
+                    args.extend(["--model".into(), m.to_owned()]);
+                }
+                if let Some(b) = req.batch.as_deref().filter(|s| !s.is_empty()) {
+                    args.extend(["--batch".into(), b.to_owned()]);
+                }
+            }
+            "unmark_port" => {
+                let Some(id) = req.mark_id.as_deref().filter(|s| !s.is_empty()) else {
+                    return Report::error("unmark", "MARK_ID_REQUIRED", "Missing mark id.", "");
+                };
+                args.extend(["model".into(), "unmark".into(), "--id".into(), id.to_owned()]);
+            }
+            "supervise_rules" => {
+                args.extend(["model".into(), "supervise".into(), "rule".into(), "list".into()]);
+            }
+            "supervise_rule_add" => {
+                let (Some(mark), Some(rk), Some(rm)) = (
+                    req.mark_id.as_deref().filter(|s| !s.is_empty()),
+                    req.rule_kind.as_deref().filter(|s| !s.is_empty()),
+                    req.rule_mode.as_deref().filter(|s| !s.is_empty()),
+                ) else {
+                    return Report::error("rule_add", "RULE_FIELDS_REQUIRED", "mark_id, rule_kind, and rule_mode are required.", "");
+                };
+                args.extend([
+                    "model".into(),
+                    "supervise".into(),
+                    "rule".into(),
+                    "add".into(),
+                    "--mark".into(),
+                    mark.to_owned(),
+                    "--kind".into(),
+                    rk.to_owned(),
+                    "--mode".into(),
+                    rm.to_owned(),
+                ]);
+                if let Some(min) = req.min {
+                    args.extend(["--min".into(), min.to_string()]);
+                }
+                if let Some(max) = req.max {
+                    args.extend(["--max".into(), max.to_string()]);
+                }
+                if let Some(w) = req.weight {
+                    args.extend(["--weight".into(), w.to_string()]);
+                }
+            }
+            "supervise_rule_remove" => {
+                let Some(rid) = req.rule_id.as_deref().filter(|s| !s.is_empty()) else {
+                    return Report::error("rule_remove", "RULE_ID_REQUIRED", "Missing rule_id.", "");
+                };
+                args.extend([
+                    "model".into(),
+                    "supervise".into(),
+                    "rule".into(),
+                    "remove".into(),
+                    "--id".into(),
+                    rid.to_owned(),
+                ]);
+            }
+            "supervise_preview" => {
+                args.extend(["model".into(), "supervise".into(), "preview".into()]);
+                if let Some(m) = req.model.as_deref().filter(|s| !s.is_empty()) {
+                    args.extend(["--model".into(), m.to_owned()]);
+                }
+                if let Some(b) = req.batch.as_deref().filter(|s| !s.is_empty()) {
+                    args.extend(["--batch".into(), b.to_owned()]);
+                }
+            }
             "variant_list" => {
                 args.extend(["variant".into(), "list".into()]);
+            }
+            "variant_show" => {
+                let Some(v) = req.name.as_deref().filter(|s| !s.is_empty()) else {
+                    return Report::error("variant_show", "VARIANT_NAME_REQUIRED", "Missing variant name.", "");
+                };
+                args.extend(["variant".into(), "show".into(), v.to_owned()]);
+            }
+            "variant_copy" => {
+                let (Some(src), Some(dst)) = (
+                    req.source_variant.as_deref().filter(|s| !s.is_empty()),
+                    req.dest_variant.as_deref().filter(|s| !s.is_empty()),
+                ) else {
+                    return Report::error("variant_copy", "VARIANT_COPY_ARGS", "source_variant and dest_variant required.", "");
+                };
+                args.extend(["variant".into(), "copy".into(), src.to_owned(), dst.to_owned()]);
+            }
+            "env_check" => {
+                args.extend(["env".into(), "check".into()]);
+            }
+            "env_devices" => {
+                args.extend(["env".into(), "devices".into()]);
+            }
+            "env_libraries" => {
+                args.extend(["env".into(), "libraries".into()]);
             }
             "runs_list" => {
                 args.extend(["runs".into(), "list".into()]);
             }
             "runs_show" => {
                 args.extend(["runs".into(), "show".into()]);
+                if let Some(id) = req.run_id.as_deref().filter(|s| !s.is_empty()) {
+                    args.push(id.to_owned());
+                }
+            }
+            "runs_compare" => {
+                let (Some(left), Some(right)) = (
+                    req.run_id.as_deref().filter(|s| !s.is_empty()),
+                    req.right_run_id.as_deref().filter(|s| !s.is_empty()),
+                ) else {
+                    return Report::error("runs_compare", "COMPARE_IDS_REQUIRED", "Two run IDs required.", "");
+                };
+                args.extend(["runs".into(), "compare".into(), left.to_owned(), right.to_owned()]);
+            }
+            "runs_rename" => {
+                let (Some(id), Some(name)) = (
+                    req.run_id.as_deref().filter(|s| !s.is_empty()),
+                    req.name.as_deref().filter(|s| !s.is_empty()),
+                ) else {
+                    return Report::error("runs_rename", "RENAME_ARGS_REQUIRED", "run_id and name required.", "");
+                };
+                args.extend(["runs".into(), "rename".into(), id.to_owned(), name.to_owned()]);
+            }
+            "runs_keep" | "runs_unkeep" => {
+                let Some(id) = req.run_id.as_deref().filter(|s| !s.is_empty()) else {
+                    return Report::error("runs_keep", "RUN_ID_REQUIRED", "run_id required.", "");
+                };
+                let sub = if req.kind == "runs_keep" { "keep" } else { "unkeep" };
+                args.extend(["runs".into(), sub.into(), id.to_owned()]);
+            }
+            "runs_storage" => {
+                args.extend(["runs".into(), "storage".into()]);
                 if let Some(id) = req.run_id.as_deref().filter(|s| !s.is_empty()) {
                     args.push(id.to_owned());
                 }
@@ -465,6 +927,36 @@ async fn post_action(
                 }
                 if req.force == Some(true) {
                     args.push("--force".into());
+                }
+            }
+            "evaluate" => {
+                let (Some(run), Some(ev), Some(data)) = (
+                    req.run_id.as_deref().filter(|s| !s.is_empty()),
+                    req.evaluator.as_deref().filter(|s| !s.is_empty()),
+                    req.dataset.as_deref().filter(|s| !s.is_empty()),
+                ) else {
+                    return Report::error("evaluate", "EVAL_ARGS_REQUIRED", "run_id, evaluator, and dataset required.", "");
+                };
+                args.extend([
+                    "evaluate".into(),
+                    "--run".into(),
+                    run.to_owned(),
+                    "--evaluator".into(),
+                    ev.to_owned(),
+                    "--data".into(),
+                    data.to_owned(),
+                ]);
+                if let Some(sp) = req.split.as_deref().filter(|s| !s.is_empty()) {
+                    args.extend(["--split".into(), sp.to_owned()]);
+                }
+            }
+            "export_bundle" => {
+                let Some(dir) = req.export_dir.as_deref().filter(|s| !s.is_empty()) else {
+                    return Report::error("export", "EXPORT_DIR_REQUIRED", "export_dir required.", "");
+                };
+                args.extend(["export".into(), dir.to_owned()]);
+                if let Some(run) = req.run_id.as_deref().filter(|s| !s.is_empty()) {
+                    args.extend(["--run".into(), run.to_owned()]);
                 }
             }
             "try_run" => {
@@ -562,6 +1054,44 @@ async fn post_action(
     .await
     .unwrap_or_else(|err| Report::error("web", "INTERNAL_ERROR", err.to_string(), ""));
     Json(report)
+}
+
+#[derive(Deserialize)]
+struct ArtifactQuery {
+    path: String,
+}
+
+async fn get_preview_artifact(
+    State(ctx): State<WebServerContext>,
+    Query(q): Query<ArtifactQuery>,
+) -> Response {
+    let allowed_root = match ctx.project_root.join(".model-maven").canonicalize() {
+        Ok(dir) => dir,
+        Err(_) => return StatusCode::NOT_FOUND.into_response(),
+    };
+    let candidate = if Path::new(&q.path).is_absolute() {
+        PathBuf::from(&q.path)
+    } else {
+        ctx.project_root.join(&q.path)
+    };
+    let Ok(resolved) = candidate.canonicalize() else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    if !resolved.starts_with(&allowed_root) || !resolved.is_file() {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    let Ok(bytes) = fs::read(&resolved) else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    let mime = mime_guess::from_path(&resolved).first_or_octet_stream();
+    let mut response = (
+        StatusCode::OK,
+        [(header::CONTENT_TYPE, mime.as_ref())],
+        bytes,
+    )
+        .into_response();
+    security_headers(&mut response);
+    response
 }
 
 #[derive(Deserialize)]
@@ -807,6 +1337,7 @@ pub fn build_router(ctx: WebServerContext) -> Router {
         .route("/doctor", get(get_doctor))
         .route("/layers/catalog", get(get_layer_catalog))
         .route("/action", post(post_action))
+        .route("/artifact", get(get_preview_artifact))
         .route("/graph/plan", post(post_graph_plan))
         .route("/graph/commit", post(post_graph_commit))
         .route("/runs/{id}/events", get(stream_run_events))

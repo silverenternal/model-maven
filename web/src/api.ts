@@ -14,12 +14,16 @@ export interface CliReport {
 
 export interface WorkspaceBootstrap {
   project_root: string;
+  project_name?: string;
+  project_state?: 'configured' | 'unconfigured' | 'needs_review' | 'unavailable';
   platform: string;
   python_executable: string | null;
   project_config: Record<string, any> | null;
   config_revision: string | null;
   model_graph: Record<string, any> | null;
   model_graph_sha256: string | null;
+  model_recipe?: Record<string, any> | null;
+  model_recipe_sha256?: string | null;
   variants: any[];
   recent_runs: any[];
 }
@@ -48,6 +52,23 @@ export function getSessionToken(): string {
   return SESSION_TOKEN || sessionStorage.getItem('mm_session_token') || '';
 }
 
+let lastReportListeners: Array<(report: CliReport) => void> = [];
+
+export function subscribeLastReport(listener: (report: CliReport) => void): () => void {
+  lastReportListeners.push(listener);
+  return () => {
+    lastReportListeners = lastReportListeners.filter((fn) => fn !== listener);
+  };
+}
+
+function publishReport(report: any) {
+  if (report && typeof report === 'object' && typeof report.operation === 'string') {
+    for (const fn of lastReportListeners) {
+      fn(report as CliReport);
+    }
+  }
+}
+
 async function requestJson<T>(path: string, init?: RequestInit): Promise<T> {
   const headers = new Headers(init?.headers);
   headers.set('X-Model-Maven-Token', getSessionToken());
@@ -61,6 +82,7 @@ async function requestJson<T>(path: string, init?: RequestInit): Promise<T> {
   if (!response.ok && !payload.protocol_version) {
     throw new Error(payload.error || payload.message || `HTTP ${response.status}`);
   }
+  publishReport(payload);
   return payload as T;
 }
 
@@ -81,6 +103,19 @@ export function executeAction(body: Record<string, any>): Promise<CliReport> {
     method: 'POST',
     body: JSON.stringify(body),
   });
+}
+
+export function executeCliArgv(argv: string[], variant?: string): Promise<CliReport> {
+  return executeAction({
+    kind: 'cli',
+    argv,
+    ...(variant ? { variant } : {}),
+  });
+}
+
+export function buildArtifactUrl(relativeOrAbsPath: string): string {
+  const token = encodeURIComponent(getSessionToken());
+  return `/api/v1/artifact?path=${encodeURIComponent(relativeOrAbsPath)}&token=${token}`;
 }
 
 export function planGraphDraft(body: {

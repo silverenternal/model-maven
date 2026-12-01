@@ -16,9 +16,35 @@ import {
 } from '@xyflow/react';
 import '@xyflow/react/dist/style.css';
 import dagre from '@dagrejs/dagre';
-import { CheckCircle2, AlertTriangle, Code2, Plus, Save, Sparkles, ArrowRightLeft } from 'lucide-react';
-import { COPY, type Lang } from '../i18n';
+import {
+  CheckCircle2,
+  AlertTriangle,
+  Code2,
+  Plus,
+  Save,
+  Sparkles,
+  ArrowRightLeft,
+  Boxes,
+  Expand,
+  Grid3X3,
+  Ruler,
+  Terminal,
+  Workflow,
+  Wrench,
+} from 'lucide-react';
+import { COPY, type Lang, type WorkbenchStyle } from '../i18n';
 import { commitGraphDraft, planGraphDraft, type CliReport } from '../api';
+import {
+  estimateParameterCount,
+  inferNodeShapes,
+  sliceStyleForModule,
+  textureCueText,
+  computeHopRange,
+} from '../engine/sliceScene';
+import { soundEngine } from '../engine/soundEngine';
+import { Network3DCanvas } from './viewport/Network3DCanvas';
+import { MatrixView } from './viewport/MatrixView';
+import { AxesRulerView } from './viewport/AxesRulerView';
 
 export interface GraphSpec {
   version: number;
@@ -63,14 +89,14 @@ const RESIDUAL_TEMPLATE: GraphSpec = {
     { id: 'logits', kind: 'output', inputs: ['in'], outputs: [] },
   ],
   edges: [
-    { from: { node: 'features', port: 'out' }, to: { node: 'stem', port: 'x' } },
-    { from: { node: 'stem', port: 'y' }, to: { node: 'act', port: 'x' } },
-    { from: { node: 'act', port: 'y' }, to: { node: 'block_fc', port: 'x' } },
-    { from: { node: 'stem', port: 'y' }, to: { node: 'res_sum', port: 'skip' } },
-    { from: { node: 'block_fc', port: 'y' }, to: { node: 'res_sum', port: 'residual' } },
-    { from: { node: 'res_sum', port: 'out' }, to: { node: 'post_norm', port: 'x' } },
-    { from: { node: 'post_norm', port: 'y' }, to: { node: 'classifier', port: 'x' } },
-    { from: { node: 'classifier', port: 'y' }, to: { node: 'logits', port: 'in' } },
+    { from: { node: 'features', port: 'out' }, to: { node: 'stem', port: 'x' }, shape_hint: '[B, 32]' },
+    { from: { node: 'stem', port: 'y' }, to: { node: 'act', port: 'x' }, shape_hint: '[B, 64]' },
+    { from: { node: 'act', port: 'y' }, to: { node: 'block_fc', port: 'x' }, shape_hint: '[B, 64]' },
+    { from: { node: 'stem', port: 'y' }, to: { node: 'res_sum', port: 'skip' }, shape_hint: '[B, 64]' },
+    { from: { node: 'block_fc', port: 'y' }, to: { node: 'res_sum', port: 'residual' }, shape_hint: '[B, 64]' },
+    { from: { node: 'res_sum', port: 'out' }, to: { node: 'post_norm', port: 'x' }, shape_hint: '[B, 64]' },
+    { from: { node: 'post_norm', port: 'y' }, to: { node: 'classifier', port: 'x' }, shape_hint: '[B, 64]' },
+    { from: { node: 'classifier', port: 'y' }, to: { node: 'logits', port: 'in' }, shape_hint: '[B, 10]' },
   ],
 };
 
@@ -78,7 +104,7 @@ const MISMATCH_DEMO_GRAPH: GraphSpec = {
   version: 1,
   definitions: [
     { id: 'video_enc', factory: 'torch.nn:Linear', params: { in_features: 64, out_features: 48 } },
-    { id: 'text_enc', factory: 'torch.nn:Linear', params: { in_features: 32, out_features: 32 } },
+    { id: 'text_enc', factory: 'torch.nn:Embedding', params: { num_embeddings: 4096, embedding_dim: 32 } },
     { id: 'video_proj', factory: 'torch.nn:Linear', params: { in_features: 32, out_features: 32 } },
     { id: 'head_fc', factory: 'torch.nn:Linear', params: { in_features: 32, out_features: 4 } },
   ],
@@ -94,17 +120,52 @@ const MISMATCH_DEMO_GRAPH: GraphSpec = {
   ],
   edges: [
     { from: { node: 'video_in', port: 'out' }, to: { node: 'encoder_video', port: 'x' }, shape_hint: '[2, 64]' },
-    { from: { node: 'text_in', port: 'out' }, to: { node: 'encoder_text', port: 'x' }, shape_hint: '[2, 32]' },
+    { from: { node: 'text_in', port: 'out' }, to: { node: 'encoder_text', port: 'x' }, shape_hint: '[2, 16]' },
     {
       from: { node: 'encoder_video', port: 'y' },
       to: { node: 'fusion_video_projection', port: 'x' },
       shape_hint: '× [2, 48] ≠ [*, 32]',
       mismatch: true,
     },
-    { from: { node: 'fusion_video_projection', port: 'y' }, to: { node: 'fusion_add', port: 'video' } },
+    { from: { node: 'fusion_video_projection', port: 'y' }, to: { node: 'fusion_add', port: 'video' }, shape_hint: '[2, 32]' },
     { from: { node: 'encoder_text', port: 'y' }, to: { node: 'fusion_add', port: 'text' }, shape_hint: '[2, 32]' },
-    { from: { node: 'fusion_add', port: 'out' }, to: { node: 'head', port: 'x' } },
-    { from: { node: 'head', port: 'y' }, to: { node: 'logits', port: 'in' } },
+    { from: { node: 'fusion_add', port: 'out' }, to: { node: 'head', port: 'x' }, shape_hint: '[2, 32]' },
+    { from: { node: 'head', port: 'y' }, to: { node: 'logits', port: 'in' }, shape_hint: '[2, 4]' },
+  ],
+};
+
+/**
+ * Showcases all 5 distinct Braille grain module families from model-maven-tui/src/graph/appearance.rs:
+ * Embedding (Dense) -> MultiheadAttention (Sparse) -> Add (Open) -> TransformerEncoderLayer (Very Dense) -> Linear (Medium)
+ */
+const TRANSFORMER_GRAIN_DEMO: GraphSpec = {
+  version: 1,
+  definitions: [
+    { id: 'tok_emb', factory: 'torch.nn:Embedding', params: { num_embeddings: 32000, embedding_dim: 128 } },
+    { id: 'self_attn', factory: 'torch.nn:MultiheadAttention', params: { embed_dim: 128, num_heads: 8 } },
+    { id: 'tx_block', factory: 'torch.nn:TransformerEncoderLayer', params: { d_model: 128, nhead: 8 } },
+    { id: 'ln_final', factory: 'torch.nn:LayerNorm', params: { normalized_shape: 128 } },
+    { id: 'lm_head', factory: 'torch.nn:Linear', params: { in_features: 128, out_features: 256 } },
+  ],
+  nodes: [
+    { id: 'tokens', kind: 'input', inputs: [], outputs: ['ids'] },
+    { id: 'embed', kind: 'call', definition: 'tok_emb', inputs: ['ids'], outputs: ['h'] },
+    { id: 'attn', kind: 'call', definition: 'self_attn', inputs: ['qkv'], outputs: ['ctx'] },
+    { id: 'res_join', kind: 'add', inputs: ['skip', 'attn'], outputs: ['sum'] },
+    { id: 'encoder_blk', kind: 'call', definition: 'tx_block', inputs: ['x'], outputs: ['y'] },
+    { id: 'norm_out', kind: 'call', definition: 'ln_final', inputs: ['x'], outputs: ['y'] },
+    { id: 'proj_head', kind: 'call', definition: 'lm_head', inputs: ['x'], outputs: ['logits'] },
+    { id: 'out', kind: 'output', inputs: ['in'], outputs: [] },
+  ],
+  edges: [
+    { from: { node: 'tokens', port: 'ids' }, to: { node: 'embed', port: 'ids' }, shape_hint: '[B, L]' },
+    { from: { node: 'embed', port: 'h' }, to: { node: 'attn', port: 'qkv' }, shape_hint: '[B, L, 128]' },
+    { from: { node: 'embed', port: 'h' }, to: { node: 'res_join', port: 'skip' }, shape_hint: '[B, L, 128]' },
+    { from: { node: 'attn', port: 'ctx' }, to: { node: 'res_join', port: 'attn' }, shape_hint: '[B, L, 128]' },
+    { from: { node: 'res_join', port: 'sum' }, to: { node: 'encoder_blk', port: 'x' }, shape_hint: '[B, L, 128]' },
+    { from: { node: 'encoder_blk', port: 'y' }, to: { node: 'norm_out', port: 'x' }, shape_hint: '[B, L, 128]' },
+    { from: { node: 'norm_out', port: 'y' }, to: { node: 'proj_head', port: 'x' }, shape_hint: '[B, L, 128]' },
+    { from: { node: 'proj_head', port: 'logits' }, to: { node: 'out', port: 'in' }, shape_hint: '[B, L, 256]' },
   ],
 };
 
@@ -154,7 +215,7 @@ function OperatorNode({ data, selected }: NodeProps) {
       ))}
       <div className="mm-op-node-head">
         <span className="mm-op-kind">{String(data.badge)}</span>
-        {fault && <span className="mm-pill mm-pill-err">48 ≠ 32</span>}
+        {fault && <span className="mm-pill mm-pill-err">MISMATCH</span>}
       </div>
       <div className="mm-op-body">
         <div className="mm-op-id mm-mono">{String(data.label)}</div>
@@ -180,7 +241,7 @@ function OperatorNode({ data, selected }: NodeProps) {
 
 const NODE_TYPES = { operator: OperatorNode };
 
-function buildLayout(spec: GraphSpec, direction: 'LR' | 'TB'): { nodes: Node[]; edges: Edge[] } {
+function build2DLayout(spec: GraphSpec, direction: 'LR' | 'TB'): { nodes: Node[]; edges: Edge[] } {
   const g = new dagre.graphlib.Graph();
   g.setDefaultEdgeLabel(() => ({}));
   g.setGraph({ rankdir: direction, nodesep: 42, ranksep: 72 });
@@ -188,12 +249,8 @@ function buildLayout(spec: GraphSpec, direction: 'LR' | 'TB'): { nodes: Node[]; 
   const defMap = new Map(spec.definitions.map((d) => [d.id, d]));
   const faultNodes = new Set(spec.edges.filter((e) => e.mismatch).map((e) => e.to.node));
 
-  spec.nodes.forEach((n) => {
-    g.setNode(n.id, { width: 200, height: 74 });
-  });
-  spec.edges.forEach((e) => {
-    g.setEdge(e.from.node, e.to.node);
-  });
+  spec.nodes.forEach((n) => g.setNode(n.id, { width: 200, height: 74 }));
+  spec.edges.forEach((e) => g.setEdge(e.from.node, e.to.node));
   dagre.layout(g);
 
   const nodes: Node[] = spec.nodes.map((n) => {
@@ -248,32 +305,46 @@ function buildLayout(spec: GraphSpec, direction: 'LR' | 'TB'): { nodes: Node[]; 
   return { nodes, edges };
 }
 
+export type StudioViewMode = '3d' | 'anatomy' | 'matrix' | 'axes' | '2d';
+
 interface Props {
   lang: Lang;
+  theme: 'dark' | 'light';
+  wbStyle: WorkbenchStyle;
+  motionEnabled: boolean;
   savedGraph: Record<string, any> | null;
   savedSha256: string | null;
   inspectedModules: any[];
   onGraphCommitted: () => void;
+  onJumpToProbe?: (layerPath?: string) => void;
 }
 
 export const GraphStudio: React.FC<Props> = ({
   lang,
+  theme,
+  wbStyle,
+  motionEnabled,
   savedGraph,
-  savedSha256,
   inspectedModules,
   onGraphCommitted,
+  onJumpToProbe,
 }) => {
   const t = COPY[lang];
   const initialSpec = useMemo<GraphSpec>(() => {
     if (savedGraph && Array.isArray(savedGraph.nodes) && Array.isArray(savedGraph.edges)) {
       return savedGraph as GraphSpec;
     }
-    return RESIDUAL_TEMPLATE;
+    return TRANSFORMER_GRAIN_DEMO;
   }, [savedGraph]);
 
   const [spec, setSpec] = useState<GraphSpec>(initialSpec);
+  const [viewMode, setViewMode] = useState<StudioViewMode>('3d');
+  const [retroShader, setRetroShader] = useState(false);
+  const [explodeAmount, setExplodeAmount] = useState(0); // 0..100
+  const [wireGapPercent, setWireGapPercent] = useState(100); // 35..200 (100 = compact default)
   const [direction, setDirection] = useState<'LR' | 'TB'>('LR');
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
+  const [selectedEdgeIndex, setSelectedEdgeIndex] = useState<number | null>(null);
   const [outputPy, setOutputPy] = useState('generated_graph_model.py');
   const [newOpType, setNewOpType] = useState('torch.nn:Linear');
   const [planResult, setPlanResult] = useState<{
@@ -286,54 +357,176 @@ export const GraphStudio: React.FC<Props> = ({
   const [busy, setBusy] = useState(false);
 
   useEffect(() => {
-    if (savedGraph && Array.isArray(savedGraph.nodes)) {
+    if (savedGraph && Array.isArray(savedGraph.nodes) && savedGraph.nodes.length > 0) {
       setSpec(savedGraph as GraphSpec);
     }
   }, [savedGraph]);
 
-  const layouted = useMemo(() => buildLayout(spec, direction), [spec, direction]);
-  const [nodes, setNodes, onNodesChange] = useNodesState(layouted.nodes);
-  const [edges, setEdges, onEdgesChange] = useEdgesState(layouted.edges);
+  // Convert live inspected PyTorch modules into a 3D slice stack if user inspected a real model
+  const importInspectedModulesTo3D = useCallback(() => {
+    if (!inspectedModules || inspectedModules.length === 0) return;
+    const leafMods = inspectedModules.filter((m) => m.path && m.path !== 'model').slice(0, 18);
+    if (leafMods.length === 0) return;
+    const definitions = leafMods.map((m, i) => ({
+      id: `def_${i}`,
+      factory: `torch.nn:${m.type || m.kind || 'Module'}`,
+      params: {
+        ...(m.editable_params || {}),
+        ...(typeof m.parameter_count === 'number' ? { parameter_count: m.parameter_count } : {}),
+      },
+    }));
+    const nodes: GraphSpec['nodes'] = [
+      { id: 'batch_in', kind: 'input', inputs: [], outputs: ['out'] },
+      ...leafMods.map((m, i) => ({
+        id: String(m.path).replace(/^model\./, ''),
+        kind: 'call',
+        definition: `def_${i}`,
+        inputs: ['x'],
+        outputs: ['y'],
+      })),
+      { id: 'model_out', kind: 'output', inputs: ['in'], outputs: [] },
+    ];
+    const edges: GraphSpec['edges'] = [];
+    for (let i = 0; i < nodes.length - 1; i++) {
+      edges.push({
+        from: { node: nodes[i].id, port: nodes[i].outputs[0] || 'out' },
+        to: { node: nodes[i + 1].id, port: nodes[i + 1].inputs[0] || 'in' },
+      });
+    }
+    setSpec({ version: 1, definitions, nodes, edges });
+    setSelectedNodeId(nodes[1]?.id || null);
+    soundEngine.playActionStatus(true);
+  }, [inspectedModules]);
+
+  const switchMode = (next: StudioViewMode) => {
+    setViewMode(next);
+    if (next === 'anatomy') {
+      if (explodeAmount < 45) {
+        setExplodeAmount(85);
+        soundEngine.playAnatomyRatchet(true);
+      }
+    } else if (next === '3d' && viewMode === 'anatomy') {
+      setExplodeAmount(0);
+      soundEngine.playAnatomyRatchet(false);
+    }
+  };
+
+  const toggleExplode = () => {
+    if (explodeAmount > 10) {
+      setExplodeAmount(0);
+      if (viewMode === 'anatomy') setViewMode('3d');
+      soundEngine.playAnatomyRatchet(false);
+    } else {
+      setExplodeAmount(85);
+      setViewMode('anatomy');
+      soundEngine.playAnatomyRatchet(true);
+    }
+  };
+
+  const layouted2D = useMemo(() => build2DLayout(spec, direction), [spec, direction]);
+  const [nodes, setNodes, onNodesChange] = useNodesState(layouted2D.nodes);
+  const [edges, setEdges, onEdgesChange] = useEdgesState(layouted2D.edges);
 
   useEffect(() => {
-    setNodes(layouted.nodes);
-    setEdges(layouted.edges);
-  }, [layouted, setNodes, setEdges]);
+    setNodes(layouted2D.nodes);
+    setEdges(layouted2D.edges);
+  }, [layouted2D, setNodes, setEdges]);
 
   const onConnect = useCallback(
-    (connection: Connection) => {
-      if (!connection.source || !connection.target) return;
-      const fromPort = connection.sourceHandle || 'y';
-      const toPort = connection.targetHandle || 'x';
+    (conn: Connection) => {
+      if (!conn.source || !conn.target) return;
+      const srcPort = conn.sourceHandle || 'y';
+      const dstPort = conn.targetHandle || 'x';
       setSpec((prev) => ({
         ...prev,
         edges: [
-          ...prev.edges.filter(
-            (e) => !(e.to.node === connection.target && e.to.port === toPort),
-          ),
+          ...prev.edges,
           {
-            from: { node: connection.source!, port: fromPort },
-            to: { node: connection.target!, port: toPort },
+            from: { node: conn.source!, port: srcPort },
+            to: { node: conn.target!, port: dstPort },
           },
         ],
       }));
-      setPlanResult(null);
+      soundEngine.playWireAlignment('match');
     },
     [],
   );
 
-  const handleAddOperator = () => {
+  const selectedNode = useMemo(
+    () => spec.nodes.find((n) => n.id === selectedNodeId) ?? null,
+    [spec.nodes, selectedNodeId],
+  );
+
+  const selectedDef = useMemo(() => {
+    if (!selectedNode?.definition) return null;
+    return spec.definitions.find((d) => d.id === selectedNode.definition) ?? null;
+  }, [spec.definitions, selectedNode]);
+
+  const selectedSliceInfo = useMemo(() => {
+    if (!selectedNode) return null;
+    const raw = selectedDef?.factory || selectedNode.kind;
+    const style = sliceStyleForModule(raw, wbStyle);
+    const paramCount = estimateParameterCount(raw, selectedDef?.params);
+    const hop = computeHopRange(paramCount);
+    const shapes = inferNodeShapes(selectedNode.kind, selectedDef?.factory, selectedDef?.params);
+    return {
+      raw,
+      style,
+      cue: textureCueText(style, lang),
+      paramCount,
+      hop,
+      shapes,
+    };
+  }, [selectedNode, selectedDef, wbStyle, lang]);
+
+  const selectedEdge = useMemo(
+    () => (selectedEdgeIndex !== null ? spec.edges[selectedEdgeIndex] ?? null : null),
+    [spec.edges, selectedEdgeIndex],
+  );
+
+  const autoFixMismatchEdge = (edgeIdx: number) => {
+    const edge = spec.edges[edgeIdx];
+    if (!edge) return;
+    const srcNode = spec.nodes.find((n) => n.id === edge.from.node);
+    const dstNode = spec.nodes.find((n) => n.id === edge.to.node);
+    const srcDef = srcNode?.definition
+      ? spec.definitions.find((d) => d.id === srcNode.definition)
+      : undefined;
+    const dstDef = dstNode?.definition
+      ? spec.definitions.find((d) => d.id === dstNode.definition)
+      : undefined;
+    const srcOut = srcDef?.params?.out_features ?? srcDef?.params?.embedding_dim;
+    if (dstDef && typeof srcOut === 'number') {
+      setSpec((prev) => ({
+        ...prev,
+        definitions: prev.definitions.map((d) =>
+          d.id === dstDef.id ? { ...d, params: { ...(d.params || {}), in_features: srcOut } } : d,
+        ),
+        edges: prev.edges.map((e, i) =>
+          i === edgeIdx ? { ...e, mismatch: false, shape_hint: `[*, ${srcOut}] ✓` } : e,
+        ),
+      }));
+      soundEngine.playActionStatus(true);
+    }
+  };
+
+  const addOperatorNode = () => {
     const idx = spec.nodes.length + 1;
     const defId = `op_def_${idx}`;
     const nodeId = `layer_${idx}`;
-    const defaultParams =
+    const defaultParams: Record<string, any> =
       newOpType === 'torch.nn:Linear'
         ? { in_features: 64, out_features: 64 }
         : newOpType === 'torch.nn:LayerNorm'
           ? { normalized_shape: 64 }
-          : newOpType === 'torch.nn:Dropout'
-            ? { p: 0.1 }
-            : {};
+          : newOpType === 'torch.nn:Embedding'
+            ? { num_embeddings: 8192, embedding_dim: 64 }
+            : newOpType === 'torch.nn:MultiheadAttention'
+              ? { embed_dim: 64, num_heads: 4 }
+              : newOpType === 'torch.nn:TransformerEncoderLayer'
+                ? { d_model: 64, nhead: 4 }
+                : {};
+
     setSpec((prev) => ({
       ...prev,
       definitions: [...prev.definitions, { id: defId, factory: newOpType, params: defaultParams }],
@@ -343,48 +536,35 @@ export const GraphStudio: React.FC<Props> = ({
       ],
     }));
     setSelectedNodeId(nodeId);
-    setPlanResult(null);
+    soundEngine.playFocusSlice(4096);
   };
 
-  const selectedNode = useMemo(
-    () => spec.nodes.find((n) => n.id === selectedNodeId) ?? null,
-    [spec.nodes, selectedNodeId],
-  );
-  const selectedDef = useMemo(
-    () =>
-      selectedNode?.definition
-        ? spec.definitions.find((d) => d.id === selectedNode.definition) ?? null
-        : null,
-    [spec.definitions, selectedNode],
-  );
-
-  const updateSelectedParam = (key: string, raw: string) => {
+  const updateSelectedParam = (key: string, rawVal: string) => {
     if (!selectedDef) return;
-    let parsed: any = raw;
-    if (/^-?\d+$/.test(raw.trim())) parsed = Number.parseInt(raw.trim(), 10);
-    else if (/^-?\d+\.\d+$/.test(raw.trim())) parsed = Number.parseFloat(raw.trim());
-    else if (raw === 'true' || raw === 'false') parsed = raw === 'true';
-
+    let parsed: any = rawVal;
+    const num = Number(rawVal);
+    if (rawVal.trim() !== '' && !Number.isNaN(num)) parsed = num;
     setSpec((prev) => ({
       ...prev,
       definitions: prev.definitions.map((d) =>
         d.id === selectedDef.id ? { ...d, params: { ...(d.params ?? {}), [key]: parsed } } : d,
       ),
+      edges: prev.edges.map((e) =>
+        e.to.node === selectedNode?.id ? { ...e, mismatch: false } : e,
+      ),
     }));
-    setPlanResult(null);
   };
 
-  const handlePlan = async () => {
+  const runPlanAndCodegen = async () => {
     setBusy(true);
     setCommitMessage(null);
     try {
       const res = await planGraphDraft({
         graph: sanitizeGraphForBackend(spec),
-        output_source: outputPy.trim() || undefined,
+        output_source: outputPy,
       });
       setPlanResult(res);
-    } catch (err: any) {
-      setCommitMessage(`Error: ${err.message}`);
+      soundEngine.playActionStatus(res.plan.status === 'success');
     } finally {
       setBusy(false);
     }
@@ -393,292 +573,472 @@ export const GraphStudio: React.FC<Props> = ({
   const handleCommit = async () => {
     if (!planResult) return;
     setBusy(true);
+    setCommitMessage(null);
     try {
-      const codePlanSha =
-        planResult.codegen?.data?.plan_revision ?? planResult.codegen?.data?.plan_sha256;
+      const codePlan = planResult.codegen?.data?.plan_revision;
       const res = await commitGraphDraft({
         graph: sanitizeGraphForBackend(spec),
-        if_base: savedSha256 ?? planResult.base_sha256,
-        output_source: outputPy.trim() || undefined,
-        if_code_plan: typeof codePlanSha === 'string' ? codePlanSha : undefined,
+        if_base: planResult.base_sha256,
+        output_source: outputPy,
+        if_code_plan: typeof codePlan === 'string' ? codePlan : undefined,
       });
       if (res.save.status === 'success') {
-        setCommitMessage(
-          lang === 'zh'
-            ? `已原子保存 model-graph.json${res.codegen?.status === 'success' ? ` 与 ${outputPy}` : ''}`
-            : `Saved model-graph.json${res.codegen?.status === 'success' ? ` and ${outputPy}` : ''}`,
-        );
+        setCommitMessage(`已原子保存 model-graph.json${res.codegen?.status === 'success' ? ` 并生成 ${outputPy}` : ''}`);
+        soundEngine.playActionStatus(true);
         onGraphCommitted();
       } else {
-        setCommitMessage(
-          res.save.diagnostics?.[0]?.message || 'Graph save rejected by conditional revision guard',
-        );
+        setCommitMessage(res.save.diagnostics?.[0]?.message || '保存被乐观并发锁拒绝，请重新校验');
+        soundEngine.playActionStatus(false);
       }
-    } catch (err: any) {
-      setCommitMessage(`Error: ${err.message}`);
     } finally {
       setBusy(false);
     }
   };
 
-  const importInspectedModules = () => {
-    if (!inspectedModules.length) return;
-    const defs: GraphSpec['definitions'] = [];
-    const graphNodes: GraphSpec['nodes'] = [{ id: 'batch_in', kind: 'input', inputs: [], outputs: ['out'] }];
-    const graphEdges: GraphSpec['edges'] = [];
-    let prevNode = 'batch_in';
-    let prevPort = 'out';
-    inspectedModules.slice(0, 24).forEach((mod, i) => {
-      const cleanId = String(mod.path || `mod_${i}`).replace(/[^a-zA-Z0-9_]/g, '_');
-      const defId = `def_${cleanId}`;
-      defs.push({
-        id: defId,
-        factory: `torch.nn:${mod.type || 'Identity'}`,
-        params: mod.editable_params || {},
-      });
-      graphNodes.push({
-        id: cleanId,
-        kind: 'call',
-        definition: defId,
-        inputs: ['x'],
-        outputs: ['y'],
-      });
-      graphEdges.push({
-        from: { node: prevNode, port: prevPort },
-        to: { node: cleanId, port: 'x' },
-        shape_hint: Array.isArray(mod.shape) ? `[${mod.shape.join(', ')}]` : undefined,
-      });
-      prevNode = cleanId;
-      prevPort = 'y';
-    });
-    graphNodes.push({ id: 'model_out', kind: 'output', inputs: ['in'], outputs: [] });
-    graphEdges.push({ from: { node: prevNode, port: prevPort }, to: { node: 'model_out', port: 'in' } });
-    setSpec({ version: 1, definitions: defs, nodes: graphNodes, edges: graphEdges });
-    setPlanResult(null);
-  };
-
-  const generatedSource =
-    planResult?.codegen?.data?.source ||
-    planResult?.codegen?.data?.preview?.source ||
-    planResult?.codegen?.data?.python_source ||
-    null;
-
   return (
     <div className="mm-studio">
       <div className="mm-canvas-wrap">
+        {/* Unified Top Floating Glass Toolbar */}
         <div className="mm-canvas-toolbar">
+          <div className="mm-toolbar-group">
+            <div className="mm-segmented">
+              <button
+                type="button"
+                className={`mm-seg-btn ${viewMode === '3d' ? 'active' : ''}`}
+                onClick={() => switchMode('3d')}
+              >
+                <Boxes size={13} /> {t.mode3D}
+              </button>
+              <button
+                type="button"
+                className={`mm-seg-btn ${viewMode === 'anatomy' ? 'active' : ''}`}
+                onClick={() => switchMode('anatomy')}
+              >
+                <Expand size={13} /> {t.modeAnatomy}
+              </button>
+              <button
+                type="button"
+                className={`mm-seg-btn ${viewMode === 'matrix' ? 'active' : ''}`}
+                onClick={() => switchMode('matrix')}
+              >
+                <Grid3X3 size={13} /> {t.modeMatrix}
+              </button>
+              <button
+                type="button"
+                className={`mm-seg-btn ${viewMode === 'axes' ? 'active' : ''}`}
+                onClick={() => switchMode('axes')}
+              >
+                <Ruler size={13} /> {t.modeAxes}
+              </button>
+              <button
+                type="button"
+                className={`mm-seg-btn ${viewMode === '2d' ? 'active' : ''}`}
+                onClick={() => switchMode('2d')}
+              >
+                <Workflow size={13} /> {t.mode2DEdit}
+              </button>
+            </div>
+
+            {(viewMode === '3d' || viewMode === 'anatomy') && (
+              <>
+                <button
+                  type="button"
+                  className={`mm-btn ${retroShader ? 'mm-btn-primary' : ''}`}
+                  onClick={() => setRetroShader((r) => !r)}
+                  title="Toggle CLI Braille / 4x4 Bayer Dithering Post-Shader"
+                >
+                  <Terminal size={13} /> {t.retroShader}
+                </button>
+
+                <label
+                  className="mm-mono"
+                  style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 11.5 }}
+                >
+                  <span>{t.wireGapLabel}</span>
+                  <input
+                    type="range"
+                    min={35}
+                    max={200}
+                    step={5}
+                    value={wireGapPercent}
+                    onChange={(e) => setWireGapPercent(Number(e.target.value))}
+                    style={{ width: 68, accentColor: 'var(--mm-accent)' }}
+                  />
+                  <span>{wireGapPercent}%</span>
+                </label>
+
+                <label
+                  className="mm-mono"
+                  style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 11.5 }}
+                >
+                  <span>{t.explosionLabel}</span>
+                  <input
+                    type="range"
+                    min={0}
+                    max={100}
+                    value={explodeAmount}
+                    onChange={(e) => {
+                      const v = Number(e.target.value);
+                      setExplodeAmount(v);
+                      if (v > 20 && viewMode !== 'anatomy') setViewMode('anatomy');
+                    }}
+                    style={{ width: 76, accentColor: 'var(--mm-accent)' }}
+                  />
+                  <span>{explodeAmount}%</span>
+                </label>
+              </>
+            )}
+          </div>
+
           <div className="mm-toolbar-group">
             <button
               type="button"
               className="mm-btn"
               onClick={() => setDirection((d) => (d === 'LR' ? 'TB' : 'LR'))}
             >
-              <ArrowRightLeft size={14} />
-              {direction === 'LR' ? t.layoutLR : t.layoutTB}
+              <ArrowRightLeft size={13} /> {direction === 'LR' ? t.layoutLR : t.layoutTB}
             </button>
+
+            <button
+              type="button"
+              className="mm-btn"
+              onClick={() => {
+                setSpec(TRANSFORMER_GRAIN_DEMO);
+                setPlanResult(null);
+                setSelectedEdgeIndex(null);
+              }}
+            >
+              <Sparkles size={13} /> {t.loadTransformerTpl}
+            </button>
+
             <button
               type="button"
               className="mm-btn"
               onClick={() => {
                 setSpec(RESIDUAL_TEMPLATE);
                 setPlanResult(null);
+                setSelectedEdgeIndex(null);
               }}
             >
               {t.newResidualTpl}
             </button>
+
             <button
               type="button"
-              className="mm-btn"
+              className="mm-btn mm-btn-danger"
               onClick={() => {
                 setSpec(MISMATCH_DEMO_GRAPH);
-                setSelectedNodeId('fusion_video_projection');
                 setPlanResult(null);
+                setSelectedEdgeIndex(2);
+                soundEngine.playWireAlignment('mismatch');
               }}
             >
-              <Sparkles size={14} />
-              {t.loadMismatchDemo}
+              <AlertTriangle size={13} /> {t.loadMismatchDemo}
             </button>
+
             {inspectedModules.length > 0 && (
-              <button type="button" className="mm-btn" onClick={importInspectedModules}>
-                {lang === 'zh' ? '载入最近 Inspect 模块' : 'Load Inspected Modules'}
+              <button
+                type="button"
+                className="mm-btn mm-btn-primary"
+                onClick={importInspectedModulesTo3D}
+              >
+                同步已探测模型 ({inspectedModules.length})
               </button>
             )}
           </div>
-
-          <div className="mm-toolbar-group">
-            <select
-              className="mm-select"
-              style={{ width: 155 }}
-              value={newOpType}
-              onChange={(e) => setNewOpType(e.target.value)}
-            >
-              <option value="torch.nn:Linear">Linear</option>
-              <option value="torch.nn:GELU">GELU</option>
-              <option value="torch.nn:ReLU">ReLU</option>
-              <option value="torch.nn:LayerNorm">LayerNorm</option>
-              <option value="torch.nn:Dropout">Dropout</option>
-              <option value="torch.nn:Conv2d">Conv2d</option>
-            </select>
-            <button type="button" className="mm-btn" onClick={handleAddOperator}>
-              <Plus size={14} />
-              {t.addOperator}
-            </button>
-            <button
-              type="button"
-              className="mm-btn mm-btn-primary"
-              disabled={busy}
-              onClick={handlePlan}
-            >
-              <Code2 size={14} />
-              {t.planAndCode}
-            </button>
-          </div>
         </div>
 
-        <ReactFlow
-          nodes={nodes}
-          edges={edges}
-          nodeTypes={NODE_TYPES}
-          onNodesChange={onNodesChange}
-          onEdgesChange={onEdgesChange}
-          onConnect={onConnect}
-          onNodeClick={(_, node) => setSelectedNodeId(node.id)}
-          fitView
-          proOptions={{ hideAttribution: true }}
-        >
-          <Background gap={18} size={1} color="var(--mm-rule)" />
-          <Controls />
-          <MiniMap
-            nodeColor={(n) => (n.data?.fault ? '#ef4444' : '#065f46')}
-            maskColor="rgba(0,0,0,0.28)"
-            style={{ background: 'var(--mm-chrome)', border: '1px solid var(--mm-rule)' }}
+        {/* Active Viewport Body */}
+        {(viewMode === '3d' || viewMode === 'anatomy') && (
+          <Network3DCanvas
+            spec={spec}
+            lang={lang}
+            theme={theme}
+            wbStyle={wbStyle}
+            motionEnabled={motionEnabled}
+            retroShader={retroShader}
+            explodeTarget={explodeAmount / 100}
+            wireGapScale={wireGapPercent / 100}
+            direction={direction}
+            selectedNodeId={selectedNodeId}
+            selectedEdgeIndex={selectedEdgeIndex}
+            onSelectNode={setSelectedNodeId}
+            onSelectEdge={setSelectedEdgeIndex}
+            onToggleExplode={toggleExplode}
           />
-        </ReactFlow>
+        )}
+
+        {viewMode === 'matrix' && (
+          <MatrixView
+            spec={spec}
+            theme={theme}
+            selectedEdgeIndex={selectedEdgeIndex}
+            onSelectEdge={(idx) => {
+              setSelectedEdgeIndex(idx);
+              setSelectedNodeId(null);
+            }}
+            onSelectNode={(nid) => {
+              setSelectedNodeId(nid);
+              setSelectedEdgeIndex(null);
+            }}
+          />
+        )}
+
+        {viewMode === 'axes' && (
+          <AxesRulerView
+            spec={spec}
+            theme={theme}
+            selectedEdgeIndex={selectedEdgeIndex}
+            onSelectEdge={setSelectedEdgeIndex}
+          />
+        )}
+
+        {viewMode === '2d' && (
+          <ReactFlow
+            nodes={nodes}
+            edges={edges}
+            nodeTypes={NODE_TYPES}
+            onNodesChange={onNodesChange}
+            onEdgesChange={onEdgesChange}
+            onConnect={onConnect}
+            onNodeClick={(_, node) => {
+              setSelectedNodeId(node.id);
+              setSelectedEdgeIndex(null);
+            }}
+            fitView
+            proOptions={{ hideAttribution: true }}
+          >
+            <Background gap={20} size={1} color="var(--mm-rule)" />
+            <Controls />
+            <MiniMap
+              nodeColor={() => 'var(--mm-accent)'}
+              maskColor="rgba(0, 0, 0, 0.35)"
+              style={{ background: 'var(--mm-chrome)', border: '1px solid var(--mm-rule)' }}
+            />
+          </ReactFlow>
+        )}
       </div>
 
+      {/* Right Inspector & CLI Evidence Drawer */}
       <aside className="mm-inspector">
         <div className="mm-card">
           <div className="mm-card-header">
             <h3 className="mm-card-title">{t.inspectorTitle}</h3>
-            <span className="mm-pill mm-mono">
-              {spec.nodes.length}N · {spec.edges.length}E
-            </span>
+            {selectedSliceInfo && (
+              <span className="mm-pill mm-pill-ok mm-mono">
+                {selectedSliceInfo.style.count} Slices
+              </span>
+            )}
           </div>
-          {!selectedNode ? (
-            <p style={{ color: 'var(--mm-secondary)', margin: 0, fontSize: 12.5 }}>
+
+          {!selectedNode && !selectedEdge ? (
+            <p style={{ color: 'var(--mm-secondary)', fontSize: 12.2, margin: 0 }}>
               {t.noSelection}
             </p>
-          ) : (
+          ) : selectedEdge && selectedEdgeIndex !== null ? (
             <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-              <div>
-                <div style={{ fontSize: 11.5, color: 'var(--mm-secondary)' }}>Node ID</div>
-                <code style={{ fontWeight: 700 }}>{selectedNode.id}</code>
+              <div className="mm-mono" style={{ fontWeight: 700, color: 'var(--mm-accent)' }}>
+                Wire #{selectedEdgeIndex + 1}: {selectedEdge.from.node}.{selectedEdge.from.port} →{' '}
+                {selectedEdge.to.node}.{selectedEdge.to.port}
               </div>
-              <div>
-                <div style={{ fontSize: 11.5, color: 'var(--mm-secondary)' }}>Kind / Factory</div>
-                <code>{selectedDef ? selectedDef.factory : selectedNode.kind}</code>
+              <div style={{ fontSize: 12 }}>
+                契约提示：<code>{selectedEdge.shape_hint || 'auto'}</code>
               </div>
-              {selectedDef && (
-                <div style={{ display: 'flex', flexDirection: 'column', gap: 6, marginTop: 4 }}>
-                  <div style={{ fontSize: 11.5, color: 'var(--mm-secondary)' }}>
-                    Constructor Parameters
+              {selectedEdge.mismatch && (
+                <div
+                  style={{
+                    padding: 10,
+                    borderRadius: 6,
+                    background: 'var(--mm-error-bg)',
+                    border: '1px solid var(--mm-error)',
+                  }}
+                >
+                  <div style={{ color: 'var(--mm-error)', fontWeight: 700, marginBottom: 6 }}>
+                    检测到末轴张量契约冲突 (Alignment::Mismatch)
                   </div>
-                  {Object.entries(selectedDef.params ?? {}).map(([key, val]) => (
-                    <label key={key} style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
-                      <span className="mm-mono" style={{ fontSize: 11.5 }}>
-                        {key}
+                  <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                    <button
+                      type="button"
+                      className="mm-btn mm-btn-primary"
+                      onClick={() => autoFixMismatchEdge(selectedEdgeIndex)}
+                    >
+                      <Wrench size={13} /> 一键对齐目标层输入轴
+                    </button>
+                    <button
+                      type="button"
+                      className="mm-btn"
+                      onClick={() => switchMode('axes')}
+                    >
+                      <Ruler size={13} /> 打开正交标尺对照
+                    </button>
+                  </div>
+                </div>
+              )}
+            </div>
+          ) : selectedNode && selectedSliceInfo ? (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 9 }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                <span className="mm-mono" style={{ fontWeight: 700, fontSize: 13.5 }}>
+                  {selectedNode.id}
+                </span>
+                <span className="mm-pill mm-mono">{selectedNode.kind}</span>
+              </div>
+
+              {/* CLI SliceStyle Material & Hop Physics Readout */}
+              <div
+                style={{
+                  padding: '8px 10px',
+                  borderRadius: 6,
+                  background: 'var(--mm-code-bg)',
+                  border: '1px solid var(--mm-rule)',
+                  fontSize: 11.8,
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: 4,
+                }}
+              >
+                <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                  <span style={{ color: 'var(--mm-secondary)' }}>颗粒纹理签名 (SliceStyle):</span>
+                  <span style={{ color: 'var(--mm-accent)', fontWeight: 600 }}>
+                    {selectedSliceInfo.cue} (d={selectedSliceInfo.style.grainDensity})
+                  </span>
+                </div>
+                <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                  <span style={{ color: 'var(--mm-secondary)' }}>估算参数规模:</span>
+                  <span className="mm-mono">
+                    {selectedSliceInfo.paramCount.toLocaleString()} params
+                  </span>
+                </div>
+                <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                  <span style={{ color: 'var(--mm-secondary)' }}>弹跳振幅 (hop_range):</span>
+                  <span className="mm-mono">{selectedSliceInfo.hop.toFixed(2)}u</span>
+                </div>
+                <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                  <span style={{ color: 'var(--mm-secondary)' }}>端口形状推断:</span>
+                  <span className="mm-mono">
+                    {selectedSliceInfo.shapes.input.label} → {selectedSliceInfo.shapes.output.label}
+                  </span>
+                </div>
+              </div>
+
+              {selectedDef && (
+                <>
+                  <div style={{ fontSize: 12, color: 'var(--mm-secondary)' }}>
+                    Factory: <code className="mm-mono">{selectedDef.factory}</code>
+                  </div>
+                  {Object.entries(selectedDef.params ?? {}).map(([k, v]) => (
+                    <label key={k} style={{ display: 'flex', flexDirection: 'column', gap: 3 }}>
+                      <span className="mm-mono" style={{ fontSize: 11.5, color: 'var(--mm-secondary)' }}>
+                        {k}
                       </span>
                       <input
                         className="mm-input mm-mono"
-                        value={String(val)}
-                        onChange={(e) => updateSelectedParam(key, e.target.value)}
+                        value={String(v)}
+                        onChange={(e) => updateSelectedParam(k, e.target.value)}
                       />
                     </label>
                   ))}
-                </div>
+                </>
               )}
-              {selectedNode.id === 'fusion_video_projection' &&
-                selectedDef?.params?.in_features === 32 && (
-                  <div
-                    style={{
-                      marginTop: 6,
-                      padding: 8,
-                      borderRadius: 6,
-                      background: 'var(--mm-error-bg)',
-                      border: '1px solid var(--mm-error)',
-                      fontSize: 12,
-                    }}
-                  >
-                    <strong style={{ color: 'var(--mm-error)' }}>
-                      {lang === 'zh' ? '契约错配提示：' : 'Contract Mismatch:'}
-                    </strong>{' '}
-                    {lang === 'zh'
-                      ? '上游 encoder_video 输出末轴为 48，当前层 in_features=32。将上方 in_features 改为 48 即可对齐。'
-                      : 'Upstream encoder_video emits 48 features while in_features=32. Change in_features to 48 above.'}
-                  </div>
-                )}
-            </div>
-          )}
-        </div>
 
-        <div className="mm-card">
-          <div className="mm-card-header">
-            <h3 className="mm-card-title">
-              {lang === 'zh' ? '两阶段拓扑审核与源码生成' : 'Two-Phase Graph Plan & Codegen'}
-            </h3>
-          </div>
-          <label style={{ display: 'flex', flexDirection: 'column', gap: 4, marginBottom: 8 }}>
-            <span style={{ fontSize: 11.5, color: 'var(--mm-secondary)' }}>
-              {lang === 'zh' ? '目标 Python 模块文件' : 'Target Python Module File'}
-            </span>
-            <input
-              className="mm-input mm-mono"
-              value={outputPy}
-              onChange={(e) => setOutputPy(e.target.value)}
-            />
-          </label>
-          {planResult && (
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-              <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-                {planResult.plan.status === 'success' ? (
-                  <span className="mm-pill mm-pill-ok">
-                    <CheckCircle2 size={12} /> Plan Valid
-                  </span>
-                ) : (
-                  <span className="mm-pill mm-pill-err">
-                    <AlertTriangle size={12} /> {planResult.plan.diagnostics?.[0]?.code || 'Invalid'}
-                  </span>
-                )}
-                <span className="mm-mono" style={{ fontSize: 11, color: 'var(--mm-secondary)' }}>
-                  sha256:{planResult.draft_sha256.slice(0, 10)}
-                </span>
-              </div>
-              {planResult.plan.diagnostics?.map((d, i) => (
-                <div key={i} style={{ color: 'var(--mm-error)', fontSize: 12 }}>
-                  [{d.code}] {d.message}
-                </div>
-              ))}
-              {generatedSource && (
-                <pre className="mm-code-block mm-mono">{generatedSource}</pre>
-              )}
-              {planResult.plan.status === 'success' && (
+              {onJumpToProbe && (
                 <button
                   type="button"
-                  className="mm-btn mm-btn-primary"
-                  disabled={busy}
-                  onClick={handleCommit}
+                  className="mm-btn"
+                  onClick={() => onJumpToProbe(`model.${selectedNode.id}`)}
                 >
-                  <Save size={14} />
-                  {t.commitGraph}
+                  在真实前向 Probe 中隔离重放此层 (--local)
                 </button>
               )}
             </div>
-          )}
-          {commitMessage && (
-            <p style={{ marginTop: 8, marginBottom: 0, fontSize: 12, color: 'var(--mm-accent)' }}>
-              {commitMessage}
-            </p>
-          )}
+          ) : null}
+        </div>
+
+        {/* Add New Slice Operator */}
+        <div className="mm-card">
+          <div className="mm-card-header">
+            <h4 className="mm-card-title">{t.addOperator}</h4>
+          </div>
+          <div style={{ display: 'flex', gap: 6 }}>
+            <select
+              className="mm-select mm-mono"
+              value={newOpType}
+              onChange={(e) => setNewOpType(e.target.value)}
+            >
+              <option value="torch.nn:Linear">Linear (Medium Grain)</option>
+              <option value="torch.nn:Embedding">Embedding (Dense Grain)</option>
+              <option value="torch.nn:MultiheadAttention">MultiheadAttention (Sparse)</option>
+              <option value="torch.nn:TransformerEncoderLayer">TransformerBlock (Very Dense)</option>
+              <option value="torch.nn:LayerNorm">LayerNorm</option>
+              <option value="torch.nn:GELU">GELU</option>
+            </select>
+            <button type="button" className="mm-btn mm-btn-primary" onClick={addOperatorNode}>
+              <Plus size={14} />
+            </button>
+          </div>
+        </div>
+
+        {/* Graph Plan, Codegen & Atomic Commit */}
+        <div className="mm-card">
+          <div className="mm-card-header">
+            <h4 className="mm-card-title">源码生成与条件落盘</h4>
+          </div>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+            <label style={{ fontSize: 11.5, color: 'var(--mm-secondary)' }}>
+              目标 Python 源码路径
+              <input
+                className="mm-input mm-mono"
+                style={{ marginTop: 4 }}
+                value={outputPy}
+                onChange={(e) => setOutputPy(e.target.value)}
+              />
+            </label>
+
+            <button
+              type="button"
+              className="mm-btn mm-btn-primary"
+              disabled={busy}
+              onClick={runPlanAndCodegen}
+            >
+              <Code2 size={14} /> {t.planAndCode}
+            </button>
+
+            {planResult && (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                {planResult.plan.status === 'success' ? (
+                  <div className="mm-pill mm-pill-ok">
+                    <CheckCircle2 size={13} /> 拓扑校验通过 ({spec.nodes.length} 节点 / {spec.edges.length} 连线)
+                  </div>
+                ) : (
+                  <div className="mm-pill mm-pill-err">
+                    <AlertTriangle size={13} />{' '}
+                    {planResult.plan.diagnostics?.[0]?.message || '图声明存在冲突'}
+                  </div>
+                )}
+
+                {planResult.codegen?.data?.source && (
+                  <pre className="mm-code-block mm-mono" style={{ maxHeight: 200 }}>
+                    {planResult.codegen.data.source}
+                  </pre>
+                )}
+
+                {planResult.plan.status === 'success' && (
+                  <button
+                    type="button"
+                    className="mm-btn mm-btn-primary"
+                    disabled={busy}
+                    onClick={handleCommit}
+                  >
+                    <Save size={14} /> {t.commitGraph}
+                  </button>
+                )}
+              </div>
+            )}
+
+            {commitMessage && (
+              <div style={{ fontSize: 12, color: 'var(--mm-accent)' }}>{commitMessage}</div>
+            )}
+          </div>
         </div>
       </aside>
     </div>

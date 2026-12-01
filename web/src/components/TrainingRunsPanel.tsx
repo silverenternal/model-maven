@@ -1,7 +1,18 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { Activity, Play, Square, Zap, RefreshCw } from 'lucide-react';
+import {
+  Activity,
+  Play,
+  Square,
+  Zap,
+  RefreshCw,
+  GitCompare,
+  Bookmark,
+  PackageOpen,
+  Award,
+} from 'lucide-react';
 import { COPY, type Lang } from '../i18n';
 import { executeAction, openRunStream, type CliReport } from '../api';
+import { soundEngine } from '../engine/soundEngine';
 
 interface Props {
   lang: Lang;
@@ -19,7 +30,9 @@ export const TrainingRunsPanel: React.FC<Props> = ({
   onRefreshRuns,
 }) => {
   const t = COPY[lang];
-  const [mode, setMode] = useState<'managed-step' | 'manual-step' | 'external-loop' | 'generic-loop'>('managed-step');
+  const [mode, setMode] = useState<
+    'managed-step' | 'manual-step' | 'external-loop' | 'generic-loop'
+  >('managed-step');
   const [model, setModel] = useState(defaultModel || 'examples.models:build_classifier');
   const [batch, setBatch] = useState(defaultBatch || 'examples.models:classification_batch');
   const [stepOrLoop, setStepOrLoop] = useState('examples.models:classification_training_step');
@@ -27,9 +40,16 @@ export const TrainingRunsPanel: React.FC<Props> = ({
   const [lr, setLr] = useState('0.001');
   const [detach, setDetach] = useState(true);
   const [activeRunId, setActiveRunId] = useState<string | null>(recentRuns[0]?.id || null);
+  const [compareRightId, setCompareRightId] = useState<string>('');
+  const [compareReport, setCompareReport] = useState<CliReport | null>(null);
   const [selectedRunDetail, setSelectedRunDetail] = useState<CliReport | null>(null);
   const [liveProgress, setLiveProgress] = useState<Array<{ step: number; loss: number }>>([]);
   const [lastLaunch, setLastLaunch] = useState<CliReport | null>(null);
+
+  // Evaluate & Export controls
+  const [evaluator, setEvaluator] = useState('');
+  const [evalData, setEvalData] = useState('');
+  const [exportDir, setExportDir] = useState('./exported_run_bundle');
   const [busy, setBusy] = useState(false);
 
   useEffect(() => {
@@ -54,6 +74,7 @@ export const TrainingRunsPanel: React.FC<Props> = ({
           });
         }
       } else if (evt.type === 'status') {
+        soundEngine.playActionStatus(evt.status === 'completed');
         executeAction({ kind: 'runs_show', run_id: activeRunId }).then((res) => {
           if (!cancelled) setSelectedRunDetail(res);
         });
@@ -71,23 +92,32 @@ export const TrainingRunsPanel: React.FC<Props> = ({
     try {
       const reqId = `webui-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
       const res = await executeAction({
-        kind: mode === 'generic-loop' ? (isTrial ? 'loop_trial' : 'loop_run') : isTrial ? 'try_run' : 'train_run',
+        kind:
+          mode === 'generic-loop'
+            ? isTrial
+              ? 'loop_trial'
+              : 'loop_run'
+            : isTrial
+              ? 'try_run'
+              : 'train_run',
         training_mode: mode === 'generic-loop' ? undefined : mode,
         model: mode === 'generic-loop' ? undefined : model.trim() || undefined,
         batch:
-          mode === 'generic-loop' || mode === 'external-loop' ? undefined : batch.trim() || undefined,
+          mode === 'generic-loop' || mode === 'external-loop'
+            ? undefined
+            : batch.trim() || undefined,
         step: mode === 'managed-step' || mode === 'manual-step' ? stepOrLoop.trim() : undefined,
-        loop_entry: mode === 'external-loop' || mode === 'generic-loop' ? stepOrLoop.trim() : undefined,
+        loop_entry:
+          mode === 'external-loop' || mode === 'generic-loop' ? stepOrLoop.trim() : undefined,
         steps: Number.parseInt(steps, 10) || 10,
         lr: Number.parseFloat(lr) || undefined,
         detach: !isTrial && detach,
         request_id: !isTrial ? reqId : undefined,
       });
       setLastLaunch(res);
+      soundEngine.playActionStatus(res.status === 'success');
       const runId = res.data?.run_id;
-      if (typeof runId === 'string') {
-        setActiveRunId(runId);
-      }
+      if (typeof runId === 'string') setActiveRunId(runId);
       onRefreshRuns();
     } finally {
       setBusy(false);
@@ -101,6 +131,61 @@ export const TrainingRunsPanel: React.FC<Props> = ({
       const res = await executeAction({ kind: 'runs_stop', run_id: activeRunId, force });
       setLastLaunch(res);
       onRefreshRuns();
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleCompareRuns = async () => {
+    if (!activeRunId || !compareRightId) return;
+    setBusy(true);
+    try {
+      const res = await executeAction({
+        kind: 'runs_compare',
+        run_id: activeRunId,
+        right_run_id: compareRightId,
+      });
+      setCompareReport(res);
+      soundEngine.playActionStatus(res.status === 'success');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleKeepRun = async () => {
+    if (!activeRunId) return;
+    await executeAction({ kind: 'runs_keep', run_id: activeRunId });
+    onRefreshRuns();
+  };
+
+  const handleEvaluate = async () => {
+    if (!activeRunId || !evaluator.trim() || !evalData.trim()) return;
+    setBusy(true);
+    try {
+      const res = await executeAction({
+        kind: 'evaluate',
+        run_id: activeRunId,
+        evaluator: evaluator.trim(),
+        dataset: evalData.trim(),
+      });
+      setCompareReport(res);
+      soundEngine.playActionStatus(res.status === 'success');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleExportBundle = async () => {
+    if (!exportDir.trim()) return;
+    setBusy(true);
+    try {
+      const res = await executeAction({
+        kind: 'export_bundle',
+        run_id: activeRunId || undefined,
+        export_dir: exportDir.trim(),
+      });
+      setCompareReport(res);
+      soundEngine.playActionStatus(res.status === 'success');
     } finally {
       setBusy(false);
     }
@@ -123,12 +208,12 @@ export const TrainingRunsPanel: React.FC<Props> = ({
   const activeStatus = selectedRunDetail?.data?.record?.status;
 
   return (
-    <div className="mm-page-pad">
+    <div className="mm-page t-panel-enter">
       <div className="mm-grid-2">
         <div className="mm-card">
           <div className="mm-card-header">
-            <h2 className="mm-card-title">{t.trainingRuns}</h2>
-            <span className="mm-pill">CPU / Supervised</span>
+            <h2 className="mm-card-title">[r] {t.trainingRuns}</h2>
+            <span className="mm-pill">Supervised Checkpoint Engine</span>
           </div>
 
           <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
@@ -229,15 +314,23 @@ export const TrainingRunsPanel: React.FC<Props> = ({
           </div>
         </div>
 
+        {/* Live SSE Telemetry + Runs Management [Key: j] */}
         <div className="mm-card">
           <div className="mm-card-header">
             <h3 className="mm-card-title">
               <Activity size={14} style={{ verticalAlign: 'middle', marginRight: 6 }} />
-              {lang === 'zh' ? 'SSE 实时训练流与恢复点控制' : 'Live SSE Telemetry & Checkpoint Control'}
+              [j] SSE 实时遥测、运行保留与对比
             </h3>
-            <button type="button" className="mm-btn" onClick={onRefreshRuns}>
-              <RefreshCw size={13} />
-            </button>
+            <div style={{ display: 'flex', gap: 6 }}>
+              {activeRunId && (
+                <button type="button" className="mm-btn" onClick={handleKeepRun} title="runs keep">
+                  <Bookmark size={13} /> Keep
+                </button>
+              )}
+              <button type="button" className="mm-btn" onClick={onRefreshRuns}>
+                <RefreshCw size={13} />
+              </button>
+            </div>
           </div>
 
           <div style={{ display: 'flex', gap: 8, marginBottom: 10 }}>
@@ -258,7 +351,11 @@ export const TrainingRunsPanel: React.FC<Props> = ({
                 <button type="button" className="mm-btn" onClick={() => stopRun(false)}>
                   <Square size={13} /> {t.stopRun}
                 </button>
-                <button type="button" className="mm-btn mm-btn-danger" onClick={() => stopRun(true)}>
+                <button
+                  type="button"
+                  className="mm-btn mm-btn-danger"
+                  onClick={() => stopRun(true)}
+                >
                   {t.forceStop}
                 </button>
               </>
@@ -267,7 +364,16 @@ export const TrainingRunsPanel: React.FC<Props> = ({
 
           {liveProgress.length > 1 && (
             <div style={{ marginBottom: 10 }}>
-              <svg viewBox="0 0 380 120" style={{ width: '100%', height: 110, background: 'var(--mm-code-bg)', borderRadius: 6, border: '1px solid var(--mm-rule)' }}>
+              <svg
+                viewBox="0 0 380 120"
+                style={{
+                  width: '100%',
+                  height: 110,
+                  background: 'var(--mm-code-bg)',
+                  borderRadius: 6,
+                  border: '1px solid var(--mm-rule)',
+                }}
+              >
                 <polyline
                   fill="none"
                   stroke="var(--mm-accent)"
@@ -279,7 +385,7 @@ export const TrainingRunsPanel: React.FC<Props> = ({
           )}
 
           {selectedRunDetail && (
-            <pre className="mm-code-block mm-mono">
+            <pre className="mm-code-block mm-mono" style={{ maxHeight: 190 }}>
               {JSON.stringify(
                 {
                   status: selectedRunDetail.data?.record?.status,
@@ -294,6 +400,92 @@ export const TrainingRunsPanel: React.FC<Props> = ({
           )}
         </div>
       </div>
+
+      {/* Runs Compare, Evaluate & Independent Export */}
+      <div className="mm-grid-2">
+        <div className="mm-card">
+          <div className="mm-card-header">
+            <h4 className="mm-card-title">
+              <GitCompare size={14} style={{ verticalAlign: 'middle', marginRight: 6 }} />
+              双运行输入/权重/指标比对 (runs compare) & 工程包导出 (export)
+            </h4>
+          </div>
+          <div style={{ display: 'flex', gap: 6, marginBottom: 8 }}>
+            <select
+              className="mm-select mm-mono"
+              value={compareRightId}
+              onChange={(e) => setCompareRightId(e.target.value)}
+            >
+              <option value="">-- 选择对比目标 Run --</option>
+              {recentRuns.map((r) => (
+                <option key={r.id} value={r.id}>
+                  {r.id} ({r.status})
+                </option>
+              ))}
+            </select>
+            <button
+              type="button"
+              className="mm-btn mm-btn-primary"
+              disabled={busy || !activeRunId || !compareRightId}
+              onClick={handleCompareRuns}
+            >
+              对比
+            </button>
+          </div>
+          <div style={{ display: 'flex', gap: 6 }}>
+            <input
+              className="mm-input mm-mono"
+              value={exportDir}
+              onChange={(e) => setExportDir(e.target.value)}
+              placeholder="./exported_bundle"
+            />
+            <button type="button" className="mm-btn" disabled={busy} onClick={handleExportBundle}>
+              <PackageOpen size={13} /> 导出工程包
+            </button>
+          </div>
+        </div>
+
+        <div className="mm-card">
+          <div className="mm-card-header">
+            <h4 className="mm-card-title">
+              <Award size={14} style={{ verticalAlign: 'middle', marginRight: 6 }} />
+              已保存 Checkpoint 评估 (evaluate)
+            </h4>
+          </div>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+            <div className="mm-grid-2">
+              <input
+                className="mm-input mm-mono"
+                placeholder="evaluator (module:evaluate)"
+                value={evaluator}
+                onChange={(e) => setEvaluator(e.target.value)}
+              />
+              <input
+                className="mm-input mm-mono"
+                placeholder="data (module:build_data)"
+                value={evalData}
+                onChange={(e) => setEvalData(e.target.value)}
+              />
+            </div>
+            <button
+              type="button"
+              className="mm-btn mm-btn-primary"
+              disabled={busy || !activeRunId}
+              onClick={handleEvaluate}
+            >
+              评估当前选中运行最新权重
+            </button>
+          </div>
+        </div>
+      </div>
+
+      {compareReport && (
+        <div className="mm-card">
+          <pre className="mm-code-block mm-mono" style={{ maxHeight: 240 }}>
+            {JSON.stringify(compareReport, null, 2)}
+          </pre>
+        </div>
+      )}
     </div>
   );
 };
