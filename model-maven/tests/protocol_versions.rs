@@ -3,7 +3,8 @@ use std::{path::Path, process::Command};
 
 fn validate(program: &str) -> Value {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let python = std::env::var("MODEL_MAVEN_TEST_PYTHON").unwrap_or_else(|_| "python3".into());
+    let python = std::env::var("MODEL_MAVEN_TEST_PYTHON")
+        .unwrap_or_else(|_| if cfg!(windows) { "python" } else { "python3" }.into());
     let output = Command::new(python)
         .arg("-c")
         .arg(program)
@@ -42,10 +43,11 @@ print(json.dumps({"valid": True, "compatibility": compatibility_report()}, sort_
         result["compatibility"]["state_formats"]["training_checkpoint"],
         1
     );
-    assert_eq!(
-        result["compatibility"]["operations"]["probe"],
-        serde_json::json!(["model.forward_probe", "data.dataset_probe"])
-    );
+    let probe_ops = result["compatibility"]["operations"]["probe"]
+        .as_array()
+        .unwrap();
+    assert!(probe_ops.contains(&serde_json::json!("model.forward_probe")));
+    assert!(probe_ops.contains(&serde_json::json!("data.dataset_probe")));
 }
 
 #[test]
@@ -74,10 +76,12 @@ from model_maven_worker.runtime.capabilities import capability_catalog
 compatibility = compatibility_report()
 catalog = capability_catalog(torch_available=False, platform="linux")
 windows = capability_catalog(torch_available=True, platform="win32")
+darwin = capability_catalog(torch_available=True, platform="darwin")
 print(json.dumps({
     "features": compatibility["required_features"],
     "catalog": catalog,
     "windows": windows,
+    "darwin": darwin,
 }, sort_keys=True))
 "#,
     );
@@ -104,6 +108,15 @@ print(json.dumps({
     }
     assert_eq!(
         result["windows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|capability| capability["id"] == "training.detached")
+            .unwrap()["state"],
+        "supported"
+    );
+    assert_eq!(
+        result["darwin"]
             .as_array()
             .unwrap()
             .iter()

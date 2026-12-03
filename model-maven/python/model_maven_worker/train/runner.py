@@ -5,6 +5,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from ..protocol import UserError
+from ..run.provenance import check_snapshot_project_imports
 from .state import callable_checkpoint_context
 
 
@@ -30,6 +31,17 @@ class TrainingRunRuntime:
     emit_progress: Callable[[dict], None]
     python_version: str
     pytorch_version: str
+
+
+def _graph_loss_is_stateless(runtime, objective):
+    if not isinstance(objective, dict) or not isinstance(objective.get("loss"), str):
+        return False
+    loss = objective["loss"]
+    if loss in {"mse", "cross_entropy"} or loss.startswith(("torch.nn:", "torch.nn.functional:")):
+        return True
+    if ":" not in loss:
+        return False
+    return getattr(runtime.entrypoint(loss), "MODEL_MAVEN_STATELESS", False) is True
 
 
 def run_training_run(runtime, model, request, source_manifest):
@@ -67,6 +79,16 @@ def run_training_run(runtime, model, request, source_manifest):
     loop_fn = runtime.entrypoint(request["training_loop"]) if mode == "external-loop" else None
     step_fn = runtime.entrypoint(request["training_step"]) if mode != "external-loop" else None
     batch_fn = runtime.entrypoint(request["batch"]) if mode != "external-loop" else None
+    graph_objectives = getattr(step_fn, "MODEL_MAVEN_GRAPH_OBJECTIVES", None)
+    if isinstance(graph_objectives, list):
+        effective = request.get("training_params", {}).get("objectives")
+        if effective is None:
+            effective = graph_objectives
+        # Explicit step parameters may replace an otherwise stateless built-in
+        # with a user callable holding Python state outside the checkpoint.
+        step_fn.MODEL_MAVEN_STATELESS = isinstance(effective, list) and bool(effective) and all(
+            _graph_loss_is_stateless(runtime, item) for item in effective
+        )
     callable_contexts = {}
     selected_callables = (
         {"loop": (loop_fn, "external-loop")}
@@ -189,6 +211,7 @@ def run_training_run(runtime, model, request, source_manifest):
             "completed_steps": 0,
             "run_signature": signature,
             "source_manifest": source_manifest,
+            "source_snapshot_sha256": (request.get("code_snapshot") or {}).get("sha256"),
             "runtime": runtime_description,
             "environment_inventory": request.get("_checkpoint_environment_inventory"),
             "model_state": model.state_dict(),
@@ -201,6 +224,8 @@ def run_training_run(runtime, model, request, source_manifest):
             "rng_state": runtime.checkpoint_rng_state(),
             "weight_migration": migration_report,
         }
+        check_snapshot_project_imports(request["project_root"], request.get("code_snapshot_root"),
+                                       import_roots=request.get("runtime", {}).get("project_import_roots"))
         initial_manifest = runtime.save_training_checkpoint(directory, migrated_payload)
         request["_migration_initial_checkpoint_sha256"] = initial_manifest["sha256"]
     resume_state_status = (
@@ -215,6 +240,7 @@ def run_training_run(runtime, model, request, source_manifest):
     )
 
     def checkpoint(completed_steps, engine_state):
+        observation = engine_state.pop("progress_observation", {})
         stop_path = request.get("stop_file")
         stop_requested = False
         if stop_path:
@@ -240,6 +266,7 @@ def run_training_run(runtime, model, request, source_manifest):
                 "total": steps,
                 "mean_loss": loss_sum / loss_count if loss_count else None,
                 "checkpoint": checkpoint_saved,
+                **observation,
             })
         force_checkpoint = bool(request.pop("_force_checkpoint", False))
         if (
@@ -280,6 +307,7 @@ def run_training_run(runtime, model, request, source_manifest):
             "completed_steps": completed_steps,
             "run_signature": signature,
             "source_manifest": source_manifest,
+            "source_snapshot_sha256": (request.get("code_snapshot") or {}).get("sha256"),
             "runtime": runtime_description,
             "environment_inventory": request.get("_checkpoint_environment_inventory"),
             "model_state": model.state_dict() if model is not None else None,
@@ -292,6 +320,8 @@ def run_training_run(runtime, model, request, source_manifest):
             "loop_state": loop_state,
             "rng_state": runtime.checkpoint_rng_state(),
         }
+        check_snapshot_project_imports(request["project_root"], request.get("code_snapshot_root"),
+                                       import_roots=request.get("runtime", {}).get("project_import_roots"))
         manifest = runtime.save_training_checkpoint(directory, payload)
         request["_latest_checkpoint"] = manifest
         emit_progress(True)
@@ -337,5 +367,13 @@ def run_training_run(runtime, model, request, source_manifest):
             "_migration_initial_checkpoint_sha256"
         ]
     if request.get("_resume_checkpoint") is not None:
+        result["resume_batch_binding_evidence"] = (
+            "legacy_checkpoint_unverified" if request.get("_legacy_batch_binding_unverified")
+            else "checkpoint_signature_or_automatic"
+        )
         result["resume_checkpoint"] = request["_resume_checkpoint"]
+        result["resume_device_comparison"] = request.get("_resume_device_comparison", {
+            "status": "unknown", "compared_fields": [],
+            "note": "checkpoint 未提供可比较的设备观察。",
+        })
     return result

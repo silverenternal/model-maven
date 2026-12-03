@@ -652,3 +652,124 @@ run_loop.MODEL_MAVEN_STATELESS = True
         assert_eq!(terminal["data"]["record"]["supervisor"]["kind"], "detached");
     }
 }
+
+#[cfg(windows)]
+mod windows {
+    use serde_json::Value;
+    use std::{
+        fs,
+        path::Path,
+        process::{Command, Output},
+        thread,
+        time::{Duration, Instant},
+    };
+
+    fn python() -> String {
+        std::env::var("MODEL_MAVEN_TEST_PYTHON").unwrap_or_else(|_| "python".into())
+    }
+
+    fn invoke(root: &Path, args: &[&str]) -> (Output, Value) {
+        let output = Command::new(env!("CARGO_BIN_EXE_m-model"))
+            .args(["--json", "--no-interactive", "--python", &python()])
+            .args(args)
+            .current_dir(root)
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let report = serde_json::from_slice(stdout.trim().as_bytes()).unwrap_or_else(|error| {
+            panic!(
+                "expected JSON report, got {stdout:?}: {error}; stderr={}",
+                String::from_utf8_lossy(&output.stderr)
+            )
+        });
+        (output, report)
+    }
+
+    #[test]
+    fn windows_detached_generic_loop_launches_tracks_identity_and_stops_cleanly() {
+        let project = tempfile::tempdir().unwrap();
+        fs::write(
+            project.path().join("slow_loop.py"),
+            r#"
+import time
+
+class LoopRunner:
+    def __init__(self):
+        self.cursor = 0
+
+    def state_dict(self):
+        return {"cursor": self.cursor}
+
+    def load_state_dict(self, state):
+        self.cursor = int(state["cursor"])
+
+    def __call__(self, _model, context):
+        while not context.stop_requested:
+            self.cursor += 1
+            if not context.report_step({"loss": 1.0 / self.cursor, "cursor": float(self.cursor)}, state={"cursor": self.cursor}):
+                break
+            time.sleep(0.15)
+
+run_loop = LoopRunner()
+"#,
+        )
+        .unwrap();
+
+        let (launch_out, launched) = invoke(
+            project.path(),
+            &[
+                "loop-run",
+                "--detach",
+                "--request-id",
+                "win-detach-test-0001",
+                "--loop",
+                "slow_loop:run_loop",
+                "--steps",
+                "200",
+            ],
+        );
+        assert!(
+            launch_out.status.success(),
+            "launch failed: {launched:#}\nstderr={}",
+            String::from_utf8_lossy(&launch_out.stderr)
+        );
+        let run_id = launched["data"]["run_id"].as_str().unwrap();
+
+        // Wait until at least step 1 is recorded so checkpoint exists, then request cooperative stop.
+        let step_deadline = Instant::now() + Duration::from_secs(12);
+        loop {
+            let (_, shown) = invoke(project.path(), &["runs", "show", run_id]);
+            let start_token = shown["data"]["record"]["supervisor"]["start_token"]
+                .as_str()
+                .unwrap_or_default();
+            assert!(
+                start_token.starts_with("win32-"),
+                "expected win32 creation-time token, got {shown:#}"
+            );
+            if shown["data"]["heartbeat"].is_object() {
+                thread::sleep(Duration::from_millis(300));
+                break;
+            }
+            assert!(Instant::now() < step_deadline, "detached loop recorded no heartbeat: {shown:#}");
+            thread::sleep(Duration::from_millis(100));
+        }
+
+        let (stop_out, stopped) = invoke(project.path(), &["runs", "stop", run_id]);
+        assert!(stop_out.status.success(), "{stopped:#}");
+
+        let end_deadline = Instant::now() + Duration::from_secs(12);
+        let final_report = loop {
+            let (_, shown) = invoke(project.path(), &["runs", "show", run_id]);
+            if !matches!(
+                shown["data"]["record"]["status"].as_str(),
+                Some("running" | "stopping")
+            ) {
+                break shown;
+            }
+            assert!(Instant::now() < end_deadline, "detached loop did not stop: {shown:#}");
+            thread::sleep(Duration::from_millis(100));
+        };
+        assert_eq!(final_report["data"]["record"]["status"], "interrupted", "{final_report:#}");
+        assert_eq!(final_report["data"]["record"]["supervisor"]["kind"], "detached");
+    }
+}

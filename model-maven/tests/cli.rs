@@ -10,7 +10,8 @@ use std::{
 use std::{io::Read, os::fd::FromRawFd, process::Stdio};
 
 fn python() -> String {
-    std::env::var("MODEL_MAVEN_TEST_PYTHON").unwrap_or_else(|_| "python3".into())
+    std::env::var("MODEL_MAVEN_TEST_PYTHON")
+        .unwrap_or_else(|_| if cfg!(windows) { "python" } else { "python3" }.into())
 }
 
 fn has_torch() -> bool {
@@ -2366,7 +2367,7 @@ fn doctor_reports_real_runtime_capabilities_as_json() {
     );
     assert_eq!(
         state("training.detached"),
-        if has_torch() && cfg!(target_os = "linux") {
+        if cfg!(any(target_os = "linux", target_os = "windows")) {
             "supported"
         } else {
             "unsupported"

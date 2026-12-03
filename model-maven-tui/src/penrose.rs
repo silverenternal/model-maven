@@ -1,7 +1,7 @@
 //! A rotating projection of the Penrose tribar, rasterized into Braille cells.
 
 use std::f64::consts::TAU;
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 use std::fmt::Write as _;
 
 const DOTS: [[u8; 2]; 4] = [[1, 8], [2, 16], [4, 32], [64, 128]];
@@ -10,14 +10,14 @@ const DENSITY: [u8; 3] = [16, 10, 6];
 const OPENING_ANGLE: f64 = TAU / 30.0;
 const BREATH_DEPTH: f64 = 0.10;
 
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 const SECONDS_PER_ARC: f64 = 2.2;
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 const ACCELERATION_FRACTION: f64 = 0.382;
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 const BREATH_SECONDS: f64 = 5.5;
 
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 fn rotation_angle(seconds: f64) -> f64 {
     const SPEED_VARIATION: f64 = 0.50;
 
@@ -51,7 +51,7 @@ impl Pose {
         }
     }
 
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     fn animated(seconds: f64) -> Self {
         let wave = (TAU * (seconds % BREATH_SECONDS) / BREATH_SECONDS).cos();
         Self {
@@ -193,7 +193,7 @@ fn viewport_radius(width: usize, height: usize, dot_aspect: f64) -> f64 {
 
 /// The earlier layout reserved room for a ±4% breath. Grow the neutral
 /// radius by 30%, then reserve enough rows for the stronger peak.
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 pub(super) fn enlarged_size(previous_height: usize, dot_aspect: f64) -> (usize, f64) {
     let previous_margin = 2.0 * dot_aspect.max(1.0);
     let baseline_radius = (2.0 * previous_height as f64 - previous_margin).max(0.0) * 1.30 / 1.04;
@@ -334,7 +334,7 @@ fn rasterize(
     }
 }
 
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 #[derive(Clone, Copy)]
 pub(super) struct ArtPalette {
     pub(super) faces: [&'static str; 3],
@@ -342,7 +342,7 @@ pub(super) struct ArtPalette {
     pub(super) shine: [&'static str; 3],
 }
 
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 impl ArtPalette {
     fn ink(self, cell: Cell) -> &'static str {
         let colors = match cell.tone {
@@ -354,7 +354,7 @@ impl ArtPalette {
     }
 }
 
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 pub(super) struct Animation {
     width: usize,
     dot_aspect: f64,
@@ -365,7 +365,7 @@ pub(super) struct Animation {
     patch: String,
 }
 
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 impl Animation {
     pub(super) fn new(
         width: usize,
@@ -511,7 +511,7 @@ mod tests {
     }
 
     #[test]
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     fn dirty_cells_coalesce_and_erased_dots_write_a_space() {
         let blank = Cell::default();
         let ink = Cell { dots: 1, ..blank };
@@ -526,7 +526,7 @@ mod tests {
     }
 
     #[test]
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     fn each_third_turn_ends_at_the_same_nonzero_speed() {
         let delta = 0.001;
         let initial = rotation_angle(delta) / delta;
@@ -574,7 +574,7 @@ mod tests {
     }
 
     #[test]
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     fn breathing_changes_size_and_adds_light_to_the_rim_in_each_mode() {
         let (width, height) = (32, 15);
         let expanded = Pose::animated(0.0);
@@ -620,7 +620,7 @@ mod tests {
     }
 
     #[test]
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     fn reserves_room_for_the_larger_neutral_radius_and_its_breath_peak() {
         for (row_count, dot_aspect) in [(15, 1.0), (10, 18.0 / 23.0), (15, 1.35)] {
             let (rows, target_radius) = enlarged_size(row_count, dot_aspect);

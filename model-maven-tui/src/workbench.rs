@@ -1135,7 +1135,7 @@ enum RetryIssue {
 
 struct PreviewRecord {
     content: String,
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     diff: Option<crate::graph::diff::Diff>,
 }
 
@@ -2032,9 +2032,9 @@ impl Renderer {
     }
 
     fn menu(&self, page: &MenuPage<'_>, selected: usize) -> String {
-        #[cfg(unix)]
+        #[cfg(any(unix, windows))]
         let rows = crate::terminal::menu::rows();
-        #[cfg(not(unix))]
+        #[cfg(not(any(unix, windows)))]
         let rows = 24;
         self.menu_with_rows(page, selected, rows)
     }
@@ -2787,7 +2787,7 @@ impl Renderer {
                     },
                 );
                 self.line(&mut output, &error.to_string());
-                #[cfg(unix)]
+                #[cfg(any(unix, windows))]
                 if error.kind() == io::ErrorKind::TimedOut {
                     self.line(
                         &mut output,
@@ -2876,7 +2876,7 @@ fn resolve_project(current: &Path, input: &str) -> io::Result<PathBuf> {
     } else {
         current.join(path)
     };
-    let path = path.canonicalize()?;
+    let path = dunce::canonicalize(path)?;
     if !path.is_dir() {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
@@ -2912,9 +2912,9 @@ fn same_project_configuration(previous: &io::Result<Report>, current: &io::Resul
 }
 
 pub(crate) fn run(cli: &Cli, mut locale: Locale, line_mode: bool) -> io::Result<()> {
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     let line_mode = line_mode || !crate::terminal::menu::supported();
-    #[cfg(not(unix))]
+    #[cfg(not(any(unix, windows)))]
     let line_mode = {
         let _ = line_mode;
         true
@@ -2927,7 +2927,7 @@ pub(crate) fn run(cli: &Cli, mut locale: Locale, line_mode: bool) -> io::Result<
     let mut custom_drafts: HashMap<PathBuf, CustomScaffoldDraft> = HashMap::new();
     let (mut project_state, mut project_check) = read_project_state(&cli, locale)?;
     let Some(handoff) = ({
-        #[cfg(unix)]
+        #[cfg(any(unix, windows))]
         let _interrupt = crate::terminal::interrupt::Guard::install();
         if line_mode {
             welcome::show_line(cli.project(), project_state, locale)?
@@ -3119,7 +3119,7 @@ pub(crate) fn run(cli: &Cli, mut locale: Locale, line_mode: bool) -> io::Result<
         };
         let command = match &workbench.page {
             Page::Menu => {
-                #[cfg(unix)]
+                #[cfg(any(unix, windows))]
                 let selected = if !line_mode && crate::terminal::menu::supported() {
                     let bindings: Vec<&Binding> = page
                         .bindings
@@ -3169,7 +3169,7 @@ pub(crate) fn run(cli: &Cli, mut locale: Locale, line_mode: bool) -> io::Result<
                         page.action(&choice)
                     }
                 };
-                #[cfg(not(unix))]
+                #[cfg(not(any(unix, windows)))]
                 let selected = {
                     let Some(choice) = prompt(renderer.prompt(&workbench.page).unwrap())? else {
                         break;
@@ -3234,7 +3234,7 @@ pub(crate) fn run(cli: &Cli, mut locale: Locale, line_mode: bool) -> io::Result<
                 }
             }
             Page::Settings => {
-                #[cfg(unix)]
+                #[cfg(any(unix, windows))]
                 let choice = if !line_mode && crate::terminal::menu::supported() {
                     let keys = ["1", "2", "3", "4", "5", "r", "b"];
                     match crate::terminal::menu::select(&keys, |selected| {
@@ -3261,7 +3261,7 @@ pub(crate) fn run(cli: &Cli, mut locale: Locale, line_mode: bool) -> io::Result<
                     };
                     choice
                 };
-                #[cfg(not(unix))]
+                #[cfg(not(any(unix, windows)))]
                 let choice = {
                     let Some(choice) = prompt(renderer.prompt(&workbench.page).unwrap())? else {
                         break;
@@ -3389,7 +3389,7 @@ pub(crate) fn run(cli: &Cli, mut locale: Locale, line_mode: bool) -> io::Result<
                 None
             }
             Page::Details => {
-                #[cfg(unix)]
+                #[cfg(any(unix, windows))]
                 if !line_mode && crate::terminal::menu::supported() {
                     if let Some(items) = workbench.detail_items() {
                         if !browse_details(items, locale, workbench.style)? {
@@ -3631,7 +3631,7 @@ pub(crate) fn run(cli: &Cli, mut locale: Locale, line_mode: bool) -> io::Result<
                         );
                         content.push_str(&preview.content);
                     }
-                    #[cfg(unix)]
+                    #[cfg(any(unix, windows))]
                     if !line_mode && crate::terminal::menu::supported() {
                         let from_preview = workbench
                             .saved_preview
@@ -3667,7 +3667,7 @@ pub(crate) fn run(cli: &Cli, mut locale: Locale, line_mode: bool) -> io::Result<
                     } else {
                         print!("{content}");
                     }
-                    #[cfg(not(unix))]
+                    #[cfg(not(any(unix, windows)))]
                     print!("{content}");
                 }
                 workbench.page = Page::Menu;
@@ -3843,7 +3843,7 @@ pub(crate) fn run(cli: &Cli, mut locale: Locale, line_mode: bool) -> io::Result<
                         "檢查 CLI 路徑後重試；啟動 TUI 時可使用 --cli PATH 或 MODEL_MAVEN_CLI。",
                     ));
                 }
-                #[cfg(unix)]
+                #[cfg(any(unix, windows))]
                 if !line_mode && crate::terminal::menu::supported() {
                     if !view_report(&content, locale, workbench.style)? {
                         break;
@@ -3851,9 +3851,9 @@ pub(crate) fn run(cli: &Cli, mut locale: Locale, line_mode: bool) -> io::Result<
                 } else {
                     print!("{content}");
                 }
-                #[cfg(not(unix))]
+                #[cfg(not(any(unix, windows)))]
                 print!("{content}");
-                #[cfg(unix)]
+                #[cfg(any(unix, windows))]
                 let retry = if !line_mode && crate::terminal::menu::supported() {
                     let Some(choice) = crate::terminal::menu::select(&["b", "r"], |selected| {
                         let renderer = Renderer::current(locale, workbench.style, false);
@@ -3892,7 +3892,7 @@ pub(crate) fn run(cli: &Cli, mut locale: Locale, line_mode: bool) -> io::Result<
                     ))?
                     .is_some_and(|input| input.trim().eq_ignore_ascii_case("r"))
                 };
-                #[cfg(not(unix))]
+                #[cfg(not(any(unix, windows)))]
                 let retry = prompt(locale.text(
                     "r retry · Enter back",
                     "r 重试 · 回车返回",
@@ -3922,7 +3922,7 @@ pub(crate) fn run(cli: &Cli, mut locale: Locale, line_mode: bool) -> io::Result<
                 None
             }
             Page::Project { draft } => {
-                #[cfg(unix)]
+                #[cfg(any(unix, windows))]
                 let input = if !line_mode && crate::terminal::menu::supported() {
                     match crate::terminal::menu::input(draft, |value, cursor| {
                         Renderer::current(locale, workbench.style, line_mode).form(
@@ -3938,7 +3938,7 @@ pub(crate) fn run(cli: &Cli, mut locale: Locale, line_mode: bool) -> io::Result<
                 } else {
                     prompt(renderer.prompt(&workbench.page).unwrap())?
                 };
-                #[cfg(not(unix))]
+                #[cfg(not(any(unix, windows)))]
                 let input = prompt(renderer.prompt(&workbench.page).unwrap())?;
                 let Some(input) = input else {
                     break;
@@ -3963,7 +3963,7 @@ pub(crate) fn run(cli: &Cli, mut locale: Locale, line_mode: bool) -> io::Result<
                                 ),
                             );
                             renderer.line(&mut message, &text::plain_text(&error.to_string()));
-                            #[cfg(unix)]
+                            #[cfg(any(unix, windows))]
                             if !line_mode && crate::terminal::menu::supported() {
                                 if !view_report(&message, locale, workbench.style)? {
                                     break;
@@ -3971,7 +3971,7 @@ pub(crate) fn run(cli: &Cli, mut locale: Locale, line_mode: bool) -> io::Result<
                             } else {
                                 print!("{message}");
                             }
-                            #[cfg(not(unix))]
+                            #[cfg(not(any(unix, windows)))]
                             print!("{message}");
                             workbench.page = Page::Project { draft: input };
                         }
@@ -4210,7 +4210,7 @@ pub(crate) fn run(cli: &Cli, mut locale: Locale, line_mode: bool) -> io::Result<
                 None
             }
             Page::Model { .. } | Page::Batch { .. } => {
-                #[cfg(unix)]
+                #[cfg(any(unix, windows))]
                 if !line_mode && crate::terminal::menu::supported() {
                     let initial = match &workbench.page {
                         Page::Model { draft, .. } | Page::Batch { draft, .. } => draft.as_str(),
@@ -4567,7 +4567,7 @@ pub(crate) fn run(cli: &Cli, mut locale: Locale, line_mode: bool) -> io::Result<
                         }
                     }
                 }
-                #[cfg(unix)]
+                #[cfg(any(unix, windows))]
                 if !line_mode && crate::terminal::menu::supported() {
                     if !view_report(&content, locale, workbench.style)? {
                         break;
@@ -4575,7 +4575,7 @@ pub(crate) fn run(cli: &Cli, mut locale: Locale, line_mode: bool) -> io::Result<
                 } else {
                     print!("{content}");
                 }
-                #[cfg(not(unix))]
+                #[cfg(not(any(unix, windows)))]
                 print!("{content}");
                 workbench.page = Page::Menu;
                 print!("{}", renderer.menu(&page, 0));
@@ -4763,7 +4763,7 @@ fn initialize_project(
             "預覽不會匯入或驗證工廠。",
         ),
     );
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     if !line_mode && crate::terminal::menu::supported() {
         if !view_report(&content, locale, style)? {
             return Ok(InitOutcome::Quit);
@@ -4771,10 +4771,10 @@ fn initialize_project(
     } else {
         print!("{content}");
     }
-    #[cfg(not(unix))]
+    #[cfg(not(any(unix, windows)))]
     print!("{content}");
 
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     let confirmed = if !line_mode && crate::terminal::menu::supported() {
         let keys = ["b", "y"];
         let Some(selected) = crate::terminal::menu::select(&keys, |selected| {
@@ -4816,7 +4816,7 @@ fn initialize_project(
         ))?
         .is_some_and(|answer| answer.trim().eq_ignore_ascii_case("y"))
     };
-    #[cfg(not(unix))]
+    #[cfg(not(any(unix, windows)))]
     let confirmed = prompt(locale.text(
         "Save project defaults? (y to save, Enter to cancel)",
         "保存项目入口？（输入 y 保存，回车取消）",
@@ -4994,7 +4994,7 @@ fn initialize_classification(cli: &Cli, renderer: &Renderer) -> io::Result<InitO
             "尚未驗證圖像內容；不會覆蓋現有檔案。",
         ),
     );
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     if !renderer.line_mode && crate::terminal::menu::supported() {
         if !view_report(&content, locale, renderer.style)? {
             return Ok(InitOutcome::Quit);
@@ -5002,7 +5002,7 @@ fn initialize_classification(cli: &Cli, renderer: &Renderer) -> io::Result<InitO
     } else {
         print!("{content}");
     }
-    #[cfg(not(unix))]
+    #[cfg(not(any(unix, windows)))]
     print!("{content}");
     let Some(answer) = init_input(
         renderer,
@@ -5046,7 +5046,7 @@ fn capability_unavailable(cli: &Cli, locale: Locale, required: &[&str]) -> Optio
 }
 
 fn show_flow_page(renderer: &Renderer, content: &str) -> io::Result<bool> {
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     if !renderer.line_mode && crate::terminal::menu::supported() {
         return view_report(content, renderer.locale, renderer.style);
     }
@@ -5378,11 +5378,11 @@ fn launch_training(
         {
             return None;
         }
-        let path = cli
-            .project()
-            .join(format!("{}.py", module.replace('.', "/")))
-            .canonicalize()
-            .ok()?;
+        let path = dunce::canonicalize(
+            cli.project()
+                .join(format!("{}.py", module.replace('.', "/"))),
+        )
+        .ok()?;
         if !path.starts_with(cli.project()) {
             return None;
         }
@@ -6020,7 +6020,7 @@ fn launch_training(
     Ok(true)
 }
 
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 fn watch_run(cli: &Cli, renderer: &Renderer, id: &str) -> io::Result<()> {
     use std::time::{Duration, Instant};
     let terminal = crate::terminal::menu::Terminal::open()?;
@@ -6764,7 +6764,7 @@ fn manage_runs(
             match action.as_str() {
                 "refresh" => continue,
                 "watch" => {
-                    #[cfg(unix)]
+                    #[cfg(any(unix, windows))]
                     if !renderer.line_mode && crate::terminal::menu::supported() {
                         watch_run(cli, renderer, id)?;
                         continue;
@@ -7269,7 +7269,7 @@ fn browse_evaluation(cli: &Cli, renderer: &Renderer, id: &str) -> io::Result<boo
         );
         return show_flow_page(renderer, &content);
     };
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     if !renderer.line_mode && crate::terminal::menu::supported() {
         return browse_evaluation_terminal(renderer, id, data, samples);
     }
@@ -7403,7 +7403,7 @@ fn browse_evaluation(cli: &Cli, renderer: &Renderer, id: &str) -> io::Result<boo
     }
 }
 
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 fn browse_evaluation_terminal(
     renderer: &Renderer,
     id: &str,
@@ -12636,7 +12636,7 @@ fn guide_supervision(
         );
     }
     renderer.line(&mut content, locale.text("A mark binds a module path and port, including repeated calls. Saving runs a new forward; inputs and source may differ from this observation.", "标记绑定模块路径和端口，涵盖重复调用。保存会重新前向，输入和源码可能与此观察不同。", "標記綁定模組路徑和連接埠，涵蓋重複呼叫。儲存會重新前向，輸入和原始碼可能與此觀察不同。"));
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     if !renderer.line_mode && crate::terminal::menu::supported() {
         if !view_report(&content, locale, renderer.style)? {
             return Ok(false);
@@ -12644,7 +12644,7 @@ fn guide_supervision(
     } else {
         print!("{content}");
     }
-    #[cfg(not(unix))]
+    #[cfg(not(any(unix, windows)))]
     print!("{content}");
     let Some(number) = init_input(
         renderer,
@@ -13086,7 +13086,7 @@ fn guide_supervision(
                     )
                 ),
             );
-            #[cfg(unix)]
+            #[cfg(any(unix, windows))]
             if !renderer.line_mode && crate::terminal::menu::supported() {
                 if !view_report(&content, locale, renderer.style)? {
                     return Ok(false);
@@ -13094,7 +13094,7 @@ fn guide_supervision(
             } else {
                 print!("{content}");
             }
-            #[cfg(not(unix))]
+            #[cfg(not(any(unix, windows)))]
             print!("{content}");
         }
         Ok(report) if report.status == "success" => {
@@ -13244,7 +13244,7 @@ fn configure_assembly(
         );
         renderer.line(&mut content, locale.text("For connections or control flow outside the supported slots, open the factory's Python module in your editor; then return to inspect and probe.", "接缝范围之外的连接或控制流，请在编辑器中打开该工厂的 Python 模块修改，然后返回检查与前向。", "接縫範圍之外的連接或控制流程，請在編輯器中開啟該工廠的 Python 模組修改，然後返回檢查與前向。"));
     }
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     if !renderer.line_mode && crate::terminal::menu::supported() {
         if !view_report(&content, locale, renderer.style)? {
             return Ok(InitOutcome::Quit);
@@ -13252,7 +13252,7 @@ fn configure_assembly(
     } else {
         print!("{content}");
     }
-    #[cfg(not(unix))]
+    #[cfg(not(any(unix, windows)))]
     print!("{content}");
     let Some(action) = init_input(
         renderer,
@@ -14996,7 +14996,7 @@ fn configure_assembly(
             if source_digest.is_some() { "提交時複核設定和已觀察專案原始碼；輸入、外部函式庫及檢查後的變化未固定。" } else { "提交時複核設定；原始碼證據不可用，原始碼、輸入和外部資源未固定。" },
         ),
     );
-        #[cfg(unix)]
+        #[cfg(any(unix, windows))]
         if !renderer.line_mode && crate::terminal::menu::supported() {
             if !view_report(&content, locale, renderer.style)? {
                 return Ok(InitOutcome::Quit);
@@ -15004,7 +15004,7 @@ fn configure_assembly(
         } else {
             print!("{content}");
         }
-        #[cfg(not(unix))]
+        #[cfg(not(any(unix, windows)))]
         print!("{content}");
         let Some(answer) = init_input(
             renderer,
@@ -15878,7 +15878,7 @@ fn initialize_custom(
     for line in text::plain_text(plan["source"].as_str().unwrap_or("")).lines() {
         renderer.line(&mut content, &format!("│{line}"));
     }
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     if !renderer.line_mode && crate::terminal::menu::supported() {
         if !view_report(&content, locale, renderer.style)? {
             return Ok(InitOutcome::Quit);
@@ -15886,7 +15886,7 @@ fn initialize_custom(
     } else {
         print!("{content}");
     }
-    #[cfg(not(unix))]
+    #[cfg(not(any(unix, windows)))]
     print!("{content}");
     let Some(answer) = init_input(
         renderer,
@@ -15955,7 +15955,7 @@ fn initialize_custom(
 }
 
 fn choose_language(renderer: &Renderer) -> io::Result<Option<LanguageChoice>> {
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     if !renderer.line_mode && crate::terminal::menu::supported() {
         let keys = ["0", "1", "2", "3", "b"];
         let labels = [
@@ -16027,7 +16027,7 @@ fn init_input_value(
     initial: &str,
     allow_b: bool,
 ) -> io::Result<Option<String>> {
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     if !renderer.line_mode && crate::terminal::menu::supported() {
         return match crate::terminal::menu::input(initial, |value, cursor| {
             let renderer = Renderer::current(renderer.locale, renderer.style, false);
@@ -16281,7 +16281,7 @@ fn choose_variant(
                 "變體清單無法取得；仍可選擇 CLI 預設。",
             ),
         );
-        #[cfg(unix)]
+        #[cfg(any(unix, windows))]
         if !renderer.line_mode && crate::terminal::menu::supported() {
             if !view_report(&message, renderer.locale, renderer.style)? {
                 return Ok(None);
@@ -16289,7 +16289,7 @@ fn choose_variant(
         } else {
             print!("{message}");
         }
-        #[cfg(not(unix))]
+        #[cfg(not(any(unix, windows)))]
         print!("{message}");
     }
     let records = records.cloned().unwrap_or_default();
@@ -16322,7 +16322,7 @@ fn choose_variant(
     };
     let mut focus = initial;
     loop {
-        #[cfg(unix)]
+        #[cfg(any(unix, windows))]
         let selection = if !renderer.line_mode && crate::terminal::menu::supported() {
             let mut names: Vec<String> = (0..=variants.len())
                 .map(|index| index.to_string())
@@ -16350,7 +16350,7 @@ fn choose_variant(
             }
             input.parse::<usize>().ok()
         };
-        #[cfg(not(unix))]
+        #[cfg(not(any(unix, windows)))]
         let selection = {
             print!(
                 "{}",
@@ -16485,7 +16485,7 @@ fn notice(renderer: &Renderer, heading: &str, message: &str) -> io::Result<()> {
     let mut output = String::new();
     renderer.heading(&mut output, heading);
     renderer.line(&mut output, message);
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     if !renderer.line_mode && crate::terminal::menu::supported() {
         let _ = view_report(&output, renderer.locale, renderer.style)?;
         return Ok(());
@@ -16520,7 +16520,7 @@ fn search_workbench_commands(
     renderer: &Renderer,
 ) -> io::Result<Option<Action>> {
     let locale = renderer.locale;
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     let query = if !renderer.line_mode && crate::terminal::menu::supported() {
         match crate::terminal::menu::input("", |value, cursor| {
             let renderer = Renderer::current(renderer.locale, renderer.style, false);
@@ -16577,7 +16577,7 @@ fn search_workbench_commands(
             "",
         )?
     };
-    #[cfg(not(unix))]
+    #[cfg(not(any(unix, windows)))]
     let query = init_input(
         renderer,
         locale.text("Search commands", "搜索操作", "搜尋操作"),
@@ -16641,7 +16641,7 @@ fn search_workbench_commands(
             );
             output
         };
-        #[cfg(unix)]
+        #[cfg(any(unix, windows))]
         let selected = if !renderer.line_mode && crate::terminal::menu::supported() {
             let mut keys: Vec<&str> = matches.iter().map(|binding| binding.key).collect();
             keys.push("b");
@@ -16666,7 +16666,7 @@ fn search_workbench_commands(
                     .position(|binding| binding.key.eq_ignore_ascii_case(&choice))
             }
         };
-        #[cfg(not(unix))]
+        #[cfg(not(any(unix, windows)))]
         let selected = {
             print!("{}", render(focus, matches.len() + 5));
             let Some(choice) = prompt(locale.text(
@@ -16757,7 +16757,7 @@ fn configure_workbench_keys(
             .copied()
             .filter(|binding| !matches!(binding.action, Action::Settings | Action::Quit))
             .collect();
-        #[cfg(unix)]
+        #[cfg(any(unix, windows))]
         let selected = if !renderer.line_mode && crate::terminal::menu::supported() {
             // The back key takes precedence; an action currently bound to b is
             // still reachable using the arrow keys and Enter.
@@ -16789,7 +16789,7 @@ fn configure_workbench_keys(
                 .iter()
                 .position(|binding| binding.key.eq_ignore_ascii_case(input.trim()))
         };
-        #[cfg(not(unix))]
+        #[cfg(not(any(unix, windows)))]
         let selected = {
             print!(
                 "{}",
@@ -17236,7 +17236,7 @@ fn configure_model_parameters(workbench: &mut Workbench, renderer: &Renderer) ->
     }
 }
 
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 fn historical_recheck_status(
     result: &io::Result<Report>,
     diagnosis_content: &Value,
@@ -17391,7 +17391,7 @@ fn preview_linear(
     );
     let snapshot_path = snapshot.map(|directory| directory.path().join("input.snapshot"));
     let snapshot_path = snapshot_path.as_deref().and_then(Path::to_str);
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     let value = if !line_mode && crate::terminal::menu::supported() {
         match crate::terminal::menu::input("", |value, cursor| {
             let rows = crate::terminal::menu::rows();
@@ -17412,7 +17412,7 @@ fn preview_linear(
         print!("{instructions}");
         prompt("in_features")?
     };
-    #[cfg(not(unix))]
+    #[cfg(not(any(unix, windows)))]
     let value = {
         print!("{instructions}");
         prompt("in_features")?
@@ -17424,7 +17424,7 @@ fn preview_linear(
         return Ok(true);
     }
     let mut content = String::new();
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     let mut diff = None;
     let mut executed = false;
     let mut preview_json: Option<String> = None;
@@ -17677,7 +17677,7 @@ fn preview_linear(
                         source_digest,
                     ));
                 }
-                #[cfg(unix)]
+                #[cfg(any(unix, windows))]
                 if report.operation == "edit" {
                     diff = Some(crate::graph::diff::Diff::live_preview(
                         &report,
@@ -17720,11 +17720,11 @@ fn preview_linear(
     if executed {
         *saved_preview = Some(PreviewRecord {
             content: content.clone(),
-            #[cfg(unix)]
+            #[cfg(any(unix, windows))]
             diff: diff.clone(),
         });
     }
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     if !line_mode && crate::terminal::menu::supported() {
         if !view_report_with_diff_state(&content, locale, style, &mut diff)? {
             return Ok(false);
@@ -17735,7 +17735,7 @@ fn preview_linear(
     } else {
         print!("{content}");
     }
-    #[cfg(not(unix))]
+    #[cfg(not(any(unix, windows)))]
     {
         let _ = inspected;
         print!("{content}");
@@ -17810,7 +17810,7 @@ fn preview_linear(
                     && report.data["committed"] == true
                     && report.data["variant_name"] == name
             });
-            #[cfg(unix)]
+            #[cfg(any(unix, windows))]
             let historical_commit = if committed {
                 locale.text(
                     "Historical · commit confirmed",
@@ -17825,7 +17825,7 @@ fn preview_linear(
                 )
             }
             .to_owned();
-            #[cfg(unix)]
+            #[cfg(any(unix, windows))]
             let mut historical_status = locale
                 .text("Recheck · not run", "重验 · 未执行", "重驗 · 未執行")
                 .to_owned();
@@ -17904,7 +17904,7 @@ fn preview_linear(
                     .as_ref()
                     .ok()
                     .map(|report| report.raw_json.clone());
-                #[cfg(unix)]
+                #[cfg(any(unix, windows))]
                 {
                     historical_status = historical_recheck_status(
                         &recheck_result,
@@ -18136,20 +18136,20 @@ fn preview_linear(
                 locale.text("Recheck CLI JSON", "重验 CLI JSON", "重驗 CLI JSON"),
                 recheck_json.as_deref(),
             );
-            #[cfg(unix)]
+            #[cfg(any(unix, windows))]
             let mut saved_diff = saved_preview
                 .as_ref()
                 .and_then(|record| record.diff.clone());
-            #[cfg(unix)]
+            #[cfg(any(unix, windows))]
             if let Some(diff) = &mut saved_diff {
                 diff.attach_receipt(historical_commit, historical_status, &receipt, locale);
             }
             *saved_receipt = Some(PreviewRecord {
                 content: receipt,
-                #[cfg(unix)]
+                #[cfg(any(unix, windows))]
                 diff: saved_diff.clone(),
             });
-            #[cfg(unix)]
+            #[cfg(any(unix, windows))]
             if !line_mode && crate::terminal::menu::supported() {
                 let shown = view_report_with_diff_state(&outcome, locale, style, &mut saved_diff)?;
                 if let Some(receipt) = saved_receipt.as_mut() {
@@ -18258,7 +18258,7 @@ fn confirm_variant_commit(
             "輸入將重新產生；原始碼、權重和執行環境未固定。",
         )
     };
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     if !renderer.line_mode && crate::terminal::menu::supported() {
         let selection = crate::terminal::menu::select(&["b", "y"], |selected| {
             let mut output = String::new();
@@ -18301,12 +18301,12 @@ fn confirm_variant_commit(
     .map(|answer| answer.trim().eq_ignore_ascii_case("y")))
 }
 
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 fn view_report(content: &str, locale: Locale, style: Style) -> io::Result<bool> {
     view_report_with_diff(content, locale, style, None)
 }
 
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 fn view_report_with_diff(
     content: &str,
     locale: Locale,
@@ -18316,7 +18316,7 @@ fn view_report_with_diff(
     view_report_with_diff_state(content, locale, style, &mut diff)
 }
 
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 fn view_report_with_diff_state(
     content: &str,
     locale: Locale,
@@ -18418,7 +18418,7 @@ fn view_report_with_diff_state(
     }
 }
 
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 fn browse_details(items: &[Value], locale: Locale, style: Style) -> io::Result<bool> {
     let mut names: Vec<String> = (1..=items.len()).map(|index| index.to_string()).collect();
     names.push("b".to_owned());
@@ -18704,7 +18704,7 @@ fn browse_recorded_calls(
             .iter()
             .position(|&result| result == last_focus)
             .unwrap_or(0);
-        #[cfg(unix)]
+        #[cfg(any(unix, windows))]
         let selected = if !line_mode && crate::terminal::menu::supported() {
             let mut names: Vec<String> = matches.iter().map(|result| result.key()).collect();
             names.push("b".into());
@@ -18764,7 +18764,7 @@ fn browse_recorded_calls(
                 select_line_call(&input, &mut matches, calls.len())
             }
         };
-        #[cfg(not(unix))]
+        #[cfg(not(any(unix, windows)))]
         let selected = {
             print!(
                 "{}",
@@ -18808,7 +18808,7 @@ fn browse_recorded_calls(
             return Ok(true);
         }
         if position == matches.len() + 1 {
-            #[cfg(unix)]
+            #[cfg(any(unix, windows))]
             let entered = if !line_mode && crate::terminal::menu::supported() {
                 match crate::terminal::menu::input(&workbench.call_query, |value, cursor| {
                     let renderer = Renderer::current(locale, style, false);
@@ -18842,7 +18842,7 @@ fn browse_recorded_calls(
                     "篩選（留空清除）",
                 ))?
             };
-            #[cfg(not(unix))]
+            #[cfg(not(any(unix, windows)))]
             let entered = prompt(locale.text(
                 "Filter (empty clears)",
                 "筛选（留空清除）",
@@ -18898,7 +18898,7 @@ fn browse_recorded_calls(
                     locale.text("Original CLI report", "CLI 原始报告", "CLI 原始報告"),
                 );
                 renderer.line(&mut content, &diagnostic.raw);
-                #[cfg(unix)]
+                #[cfg(any(unix, windows))]
                 if !line_mode && crate::terminal::menu::supported() {
                     if !view_report(&content, locale, style)? {
                         return Ok(false);
@@ -18906,7 +18906,7 @@ fn browse_recorded_calls(
                 } else {
                     print!("{content}");
                 }
-                #[cfg(not(unix))]
+                #[cfg(not(any(unix, windows)))]
                 print!("{content}");
                 continue;
             }
@@ -18939,7 +18939,7 @@ fn browse_recorded_calls(
             if line_mode {
                 renderer.identity_matches(&mut content, call, &identity_report);
             }
-            #[cfg(unix)]
+            #[cfg(any(unix, windows))]
             if !line_mode && crate::terminal::menu::supported() {
                 if !view_report(&content, locale, style)? {
                     return Ok(false);
@@ -18947,7 +18947,7 @@ fn browse_recorded_calls(
             } else {
                 print!("{content}");
             }
-            #[cfg(not(unix))]
+            #[cfg(not(any(unix, windows)))]
             print!("{content}");
             continue;
         };
@@ -18955,7 +18955,7 @@ fn browse_recorded_calls(
             && !last.is_null()
             && &last == call
             && calls.iter().filter(|candidate| *candidate == &last).count() == 1;
-        #[cfg(unix)]
+        #[cfg(any(unix, windows))]
         let selection = if !query.is_empty() {
             let (candidates, incomplete) = crate::graph::matching_call_inputs(call, &query);
             if !candidates.is_empty() && (candidates.len() > 1 || incomplete) {
@@ -18970,7 +18970,7 @@ fn browse_recorded_calls(
         } else {
             None
         };
-        #[cfg(not(unix))]
+        #[cfg(not(any(unix, windows)))]
         let selection = None;
         if line_mode {
             let mut content = String::new();
@@ -18991,7 +18991,7 @@ fn browse_recorded_calls(
                     locale.text("Matched module", "匹配模块", "符合模組")
                 ),
             );
-            #[cfg(unix)]
+            #[cfg(any(unix, windows))]
             if let Some(index) = selection {
                 let (candidates, _) = crate::graph::matching_call_inputs(call, &query);
                 if let Some(candidate) =
@@ -19038,14 +19038,14 @@ fn browse_recorded_calls(
     }
 }
 
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 enum InputChoice {
     Selected(usize),
     Back,
     Quit,
 }
 
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 fn choose_matching_input(
     candidates: &[crate::graph::InputCandidate],
     incomplete: bool,
@@ -20166,7 +20166,7 @@ mod tests {
         }
     }
 
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     #[test]
     fn historical_recheck_labels_only_the_reported_outcome() {
         let report = |operation: &str,

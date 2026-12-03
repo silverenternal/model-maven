@@ -474,6 +474,17 @@ impl BackgroundTask {
         Ok(())
     }
 
+    /// Only for read-only queries started by this TUI, never for writes or trials.
+    #[cfg(windows)]
+    pub(crate) fn terminate_read_only(&mut self) -> io::Result<()> {
+        if self.result.is_some() || self.child.try_wait()?.is_some() {
+            return Ok(());
+        }
+        let _ = self.child.kill();
+        self.child.wait()?;
+        Ok(())
+    }
+
     pub(crate) fn poll(&mut self) -> io::Result<bool> {
         use std::io::{Read, Seek, SeekFrom};
         if self.result.is_some() {
@@ -516,7 +527,16 @@ impl BackgroundTask {
             self.cancellation_requested = true;
             Ok(())
         }
-        #[cfg(not(unix))]
+        #[cfg(windows)]
+        {
+            use windows_sys::Win32::System::Console::{CTRL_BREAK_EVENT, GenerateConsoleCtrlEvent};
+            if unsafe { GenerateConsoleCtrlEvent(CTRL_BREAK_EVENT, self.child.id()) } == 0 {
+                let _ = self.child.kill();
+            }
+            self.cancellation_requested = true;
+            Ok(())
+        }
+        #[cfg(not(any(unix, windows)))]
         {
             Err(io::Error::new(
                 io::ErrorKind::Unsupported,

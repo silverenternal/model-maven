@@ -61,7 +61,8 @@ impl Locale {
                 std::env::var(key)
                     .ok()
                     .filter(|value| !value.trim().is_empty())
-            });
+            })
+            .or_else(sys_locale::get_locale);
         Self::from_tag(setting.as_deref().unwrap_or_default())
     }
 

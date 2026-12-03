@@ -1,15 +1,27 @@
-//! Keyboard navigation for the workbench menu on Unix terminals.
+//! Keyboard and mouse navigation for the fullscreen workbench on Unix and Windows terminals.
 use crate::terminal::interrupt;
-use std::{
-    io::{self, IsTerminal, Write},
-    os::fd::AsRawFd,
-};
+use std::io::{self, IsTerminal, Write};
+#[cfg(unix)]
+use std::os::fd::AsRawFd;
 
+// Neovim's Windows terminal connects the child console to stdout; stderr may
+// be inherited from the editor's parent and must not carry the visual frame.
+#[cfg(windows)]
+pub(crate) fn output() -> io::Stdout {
+    io::stdout()
+}
+#[cfg(not(windows))]
+pub(crate) fn output() -> io::Stderr {
+    io::stderr()
+}
+
+#[cfg(unix)]
 pub(crate) struct Terminal {
     fd: libc::c_int,
     original: libc::termios,
 }
 
+#[cfg(unix)]
 impl Terminal {
     pub(crate) fn open() -> io::Result<Self> {
         let fd = io::stdin().as_raw_fd();
@@ -62,10 +74,133 @@ impl Terminal {
     }
 }
 
+#[cfg(unix)]
 impl Drop for Terminal {
     fn drop(&mut self) {
         // SAFETY: original was obtained from this terminal descriptor.
         unsafe { libc::tcsetattr(self.fd, libc::TCSANOW, &self.original) };
+    }
+}
+
+#[cfg(windows)]
+fn translate_windows_event(event: crossterm::event::Event) -> Vec<u8> {
+    use crossterm::event::{Event, KeyCode, KeyEventKind, KeyModifiers, MouseButton, MouseEventKind};
+    match event {
+        Event::Key(key) if key.kind != KeyEventKind::Release => match key.code {
+            KeyCode::Char('c' | 'C') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                interrupt::request();
+                Vec::new()
+            }
+            KeyCode::Char('d' | 'D') if key.modifiers.contains(KeyModifiers::CONTROL) => vec![4],
+            KeyCode::Char(c)
+                if key.modifiers.contains(KeyModifiers::CONTROL) && c.is_ascii_alphabetic() =>
+            {
+                vec![(c.to_ascii_lowercase() as u8) - b'a' + 1]
+            }
+            KeyCode::Char(c) => {
+                let mut raw = [0; 4];
+                c.encode_utf8(&mut raw).as_bytes().to_vec()
+            }
+            KeyCode::Enter => vec![b'\r'],
+            KeyCode::Tab => vec![b'\t'],
+            KeyCode::BackTab => b"\x1b[Z".to_vec(),
+            KeyCode::Esc => vec![27],
+            KeyCode::Backspace => vec![127],
+            KeyCode::Delete => b"\x1b[3~".to_vec(),
+            KeyCode::Home => b"\x1b[H".to_vec(),
+            KeyCode::End => b"\x1b[F".to_vec(),
+            KeyCode::Up => b"\x1b[A".to_vec(),
+            KeyCode::Down => b"\x1b[B".to_vec(),
+            KeyCode::Right => b"\x1b[C".to_vec(),
+            KeyCode::Left => b"\x1b[D".to_vec(),
+            KeyCode::PageUp => b"\x1b[5~".to_vec(),
+            KeyCode::PageDown => b"\x1b[6~".to_vec(),
+            _ => Vec::new(),
+        },
+        Event::Mouse(mouse) => {
+            let (flag, end) = match mouse.kind {
+                MouseEventKind::Down(MouseButton::Left) => (0, 'M'),
+                MouseEventKind::Up(MouseButton::Left) => (0, 'm'),
+                MouseEventKind::Drag(MouseButton::Left) => (32, 'M'),
+                MouseEventKind::Moved => (35, 'M'),
+                MouseEventKind::ScrollUp => (64, 'M'),
+                MouseEventKind::ScrollDown => (65, 'M'),
+                MouseEventKind::ScrollLeft => (66, 'M'),
+                MouseEventKind::ScrollRight => (67, 'M'),
+                _ => return Vec::new(),
+            };
+            format!(
+                "\x1b[<{flag};{};{}{end}",
+                u32::from(mouse.column) + 1,
+                u32::from(mouse.row) + 1
+            )
+            .into_bytes()
+        }
+        Event::Paste(text) => {
+            let mut bytes = Vec::with_capacity(text.len() + 12);
+            bytes.extend_from_slice(b"\x1b[200~");
+            bytes.extend_from_slice(text.as_bytes());
+            bytes.extend_from_slice(b"\x1b[201~");
+            bytes
+        }
+        Event::FocusGained => b"\x1b[I".to_vec(),
+        Event::FocusLost => b"\x1b[O".to_vec(),
+        // Event::Resize returns empty so read() wakes up immediately and the caller reflows.
+        _ => Vec::new(),
+    }
+}
+
+// Preserve the existing graph event loop: translate native Windows console
+// events into the same VT byte stream that the Unix input reader consumes.
+#[cfg(windows)]
+pub(crate) struct Terminal {
+    pending: std::cell::RefCell<std::collections::VecDeque<u8>>,
+}
+
+#[cfg(windows)]
+impl Terminal {
+    pub(crate) fn open() -> io::Result<Self> {
+        use crossterm::event::{EnableBracketedPaste, EnableFocusChange, EnableMouseCapture};
+        crossterm::terminal::enable_raw_mode()?;
+        if let Err(error) = crossterm::execute!(
+            output(),
+            EnableMouseCapture,
+            EnableFocusChange,
+            EnableBracketedPaste
+        ) {
+            let _ = crossterm::terminal::disable_raw_mode();
+            return Err(error);
+        }
+        Ok(Self {
+            pending: std::cell::RefCell::new(std::collections::VecDeque::new()),
+        })
+    }
+
+    pub(crate) fn read(&self, timeout_ms: i32) -> io::Result<Option<u8>> {
+        use crossterm::event;
+        if let Some(byte) = self.pending.borrow_mut().pop_front() {
+            return Ok(Some(byte));
+        }
+        if !event::poll(std::time::Duration::from_millis(timeout_ms.max(0) as u64))? {
+            return Ok(None);
+        }
+        let bytes = translate_windows_event(event::read()?);
+        self.pending.borrow_mut().extend(bytes);
+        Ok(self.pending.borrow_mut().pop_front())
+    }
+}
+
+#[cfg(windows)]
+impl Drop for Terminal {
+    fn drop(&mut self) {
+        use crossterm::event::{DisableBracketedPaste, DisableFocusChange, DisableMouseCapture};
+        let _ = crossterm::execute!(
+            output(),
+            DisableBracketedPaste,
+            DisableFocusChange,
+            DisableMouseCapture
+        );
+        let _ = crossterm::terminal::disable_raw_mode();
     }
 }
 
@@ -78,7 +213,7 @@ pub(crate) struct Screen {
 impl Screen {
     pub(crate) fn open() -> io::Result<Self> {
         let screen = Self { active: true };
-        let mut output = io::stderr().lock();
+        let mut output = output().lock();
         output.write_all(b"\x1b[?1049h\x1b[?25l")?;
         output.flush()?;
         Ok(screen)
@@ -92,7 +227,7 @@ impl Screen {
 impl Drop for Screen {
     fn drop(&mut self) {
         if self.active {
-            let mut output = io::stderr().lock();
+            let mut output = output().lock();
             let _ = write!(output, "{RESTORE_SCREEN}\x1b[?2026l");
             let _ = output.flush();
         }
@@ -128,7 +263,8 @@ where
     let terminal = Terminal::open()?;
     let _interrupt = interrupt::Guard::install();
     let _screen = Screen::open()?;
-    let mut output = io::stderr().lock();
+    let stream = output();
+    let mut output = stream.lock();
     let mut selected = initial.min(keys.len().saturating_sub(1));
     let mut last_frame = String::new();
     loop {
@@ -205,22 +341,24 @@ where
     let terminal = Terminal::open()?;
     let _interrupt = interrupt::Guard::install();
     let _screen = Screen::open()?;
-    let mut output = io::stderr().lock();
+    struct PasteMode;
+    impl Drop for PasteMode {
+        fn drop(&mut self) {
+            let mut out = super::menu::output();
+            let _ = out.write_all(b"\x1b[?2004l");
+            let _ = out.flush();
+        }
+    }
+    let _paste_mode = PasteMode;
+    let stream = output();
+    let mut output = stream.lock();
     let mut value = initial.to_owned();
     let mut cursor = value.len();
     let mut pending = Vec::new();
     let mut last_frame = String::new();
     let mut paste = false;
-    struct PasteMode;
-    impl Drop for PasteMode {
-        fn drop(&mut self) {
-            let _ = io::stderr().write_all(b"\x1b[?2004l");
-            let _ = io::stderr().flush();
-        }
-    }
     output.write_all(b"\x1b[?2004h")?;
     output.flush()?;
-    let _paste_mode = PasteMode;
     loop {
         if interrupt::take() {
             return Ok(Input::Quit);
@@ -312,25 +450,114 @@ where
 }
 
 pub(crate) fn supported() -> bool {
-    io::stdin().is_terminal()
-        && io::stderr().is_terminal()
-        && std::env::var("TERM")
-            .is_ok_and(|term| !term.is_empty() && !term.eq_ignore_ascii_case("dumb"))
+    #[cfg(unix)]
+    {
+        io::stdin().is_terminal()
+            && io::stderr().is_terminal()
+            && std::env::var("TERM")
+                .is_ok_and(|term| !term.is_empty() && !term.eq_ignore_ascii_case("dumb"))
+    }
+    #[cfg(windows)]
+    {
+        io::stdin().is_terminal()
+            && (io::stdout().is_terminal() || io::stderr().is_terminal())
+            && !std::env::var("TERM").is_ok_and(|term| term.eq_ignore_ascii_case("dumb"))
+    }
 }
 
 pub(crate) fn rows() -> usize {
-    let mut size = libc::winsize {
-        ws_row: 0,
-        ws_col: 0,
-        ws_xpixel: 0,
-        ws_ypixel: 0,
-    };
-    // SAFETY: size is writable and stderr refers to the terminal.
-    if unsafe { libc::ioctl(io::stderr().as_raw_fd(), libc::TIOCGWINSZ, &mut size) } == 0
-        && size.ws_row > 0
+    #[cfg(unix)]
     {
-        usize::from(size.ws_row)
-    } else {
-        24
+        let mut size = libc::winsize {
+            ws_row: 0,
+            ws_col: 0,
+            ws_xpixel: 0,
+            ws_ypixel: 0,
+        };
+        // SAFETY: size is writable and stderr refers to the terminal.
+        if unsafe { libc::ioctl(io::stderr().as_raw_fd(), libc::TIOCGWINSZ, &mut size) } == 0
+            && size.ws_row > 0
+        {
+            usize::from(size.ws_row)
+        } else {
+            24
+        }
+    }
+    #[cfg(windows)]
+    {
+        if !output().is_terminal() {
+            return 24;
+        }
+        crossterm::terminal::size()
+            .ok()
+            .filter(|&(_, rows)| rows > 0)
+            .map(|(_, rows)| usize::from(rows))
+            .unwrap_or(24)
+    }
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::translate_windows_event;
+    use crossterm::event::{
+        Event, KeyCode, KeyEvent, KeyEventKind, KeyEventState, KeyModifiers,
+    };
+
+    fn key_event(code: KeyCode, modifiers: KeyModifiers, kind: KeyEventKind) -> Event {
+        Event::Key(KeyEvent {
+            code,
+            modifiers,
+            kind,
+            state: KeyEventState::NONE,
+        })
+    }
+
+    #[test]
+    fn windows_key_translation_filters_releases_and_maps_editing_keys() {
+        assert!(
+            translate_windows_event(key_event(
+                KeyCode::Char('a'),
+                KeyModifiers::NONE,
+                KeyEventKind::Release
+            ))
+            .is_empty()
+        );
+        assert_eq!(
+            translate_windows_event(key_event(
+                KeyCode::Home,
+                KeyModifiers::NONE,
+                KeyEventKind::Press
+            )),
+            b"\x1b[H"
+        );
+        assert_eq!(
+            translate_windows_event(key_event(
+                KeyCode::End,
+                KeyModifiers::NONE,
+                KeyEventKind::Press
+            )),
+            b"\x1b[F"
+        );
+        assert_eq!(
+            translate_windows_event(key_event(
+                KeyCode::Delete,
+                KeyModifiers::NONE,
+                KeyEventKind::Press
+            )),
+            b"\x1b[3~"
+        );
+        assert_eq!(
+            translate_windows_event(key_event(
+                KeyCode::Char('u'),
+                KeyModifiers::CONTROL,
+                KeyEventKind::Press
+            )),
+            vec![21]
+        );
+        assert_eq!(
+            translate_windows_event(Event::Paste("model:build\n".into())),
+            b"\x1b[200~model:build\n\x1b[201~"
+        );
+        assert!(translate_windows_event(Event::Resize(120, 40)).is_empty());
     }
 }

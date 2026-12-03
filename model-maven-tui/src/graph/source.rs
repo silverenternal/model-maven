@@ -130,7 +130,7 @@ pub(super) struct Project {
     output_boundaries: BTreeMap<Outlet, Outlet>,
 }
 
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 pub(super) struct SearchMatch {
     pub path: String,
     pub kind: String,
@@ -142,7 +142,7 @@ pub(super) struct SearchMatch {
 
 impl Scope {
     /// Predict the exact sockets and internal edges materialized by `expand`.
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     fn searchable_ports(&self, path: &str) -> BTreeMap<Port, Vec<Wire>> {
         let id = |name: &str| operator_id(&format!("{path}.{name}"));
         let mut ports = BTreeMap::<Port, Vec<Wire>>::new();
@@ -236,19 +236,50 @@ fn read_input(path: &Path, option: &str, locale: Locale) -> io::Result<String> {
     })
 }
 
+fn python_candidates() -> Vec<String> {
+    if let Some(explicit) = std::env::var_os("MODEL_MAVEN_PYTHON") {
+        let value = explicit.to_string_lossy().trim().to_owned();
+        if !value.is_empty() {
+            return vec![value];
+        }
+    }
+    if cfg!(windows) {
+        vec!["python".into(), "python3".into()]
+    } else {
+        vec!["python3".into(), "python".into()]
+    }
+}
+
 fn import(source: &str, config: &str) -> io::Result<Manifest> {
-    let mut parser = Command::new("python3")
-        .args(["-I", "-S", "-B", "-c", include_str!("drifting_source.py")])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|error| {
-            io::Error::new(
+    let candidates = python_candidates();
+    let mut last_error = None;
+    let mut spawned = None;
+    for candidate in &candidates {
+        match Command::new(candidate)
+            .args(["-I", "-S", "-B", "-c", include_str!("drifting_source.py")])
+            .env("PYTHONUTF8", "1")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+        {
+            Ok(child) => {
+                spawned = Some(child);
+                break;
+            }
+            Err(error) => last_error = Some((candidate.as_str(), error)),
+        }
+    }
+    let mut parser = match spawned {
+        Some(child) => child,
+        None => {
+            let (name, error) = last_error.expect("at least one python candidate");
+            return Err(io::Error::new(
                 error.kind(),
-                format!("Cannot start python3 for Drifting source import ({error})"),
-            )
-        })?;
+                format!("Cannot start {name} for Drifting source import ({error})"),
+            ));
+        }
+    };
     let request = serde_json::to_writer(
         parser.stdin.take().expect("piped parser input"),
         &(source, config),
@@ -338,7 +369,7 @@ impl Manifest {
 }
 
 impl Project {
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     pub(super) fn search(&self, view: &ModelView<'_>, query: &str) -> Vec<SearchMatch> {
         fn visit(
             project: &Project,
@@ -456,7 +487,7 @@ impl Project {
         found
     }
 
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     pub(super) fn reveal(view: &mut ModelView<'_>, parents: &[OperatorId]) -> io::Result<()> {
         let Some(mut project) = view.source_project.take() else {
             return Err(io::Error::other("Source project is no longer available"));
@@ -640,7 +671,7 @@ fn operator_id(path: &str) -> OperatorId {
 mod tests {
     use super::*;
 
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     #[test]
     fn capture_drifting_visual_review_samples_when_requested() {
         let Some(root) = std::env::var_os("MODEL_MAVEN_PRESET_CAPTURE_DIR") else {
@@ -769,7 +800,7 @@ mod tests {
         capture_presets(attention, "qkv");
     }
 
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     #[test]
     fn drifting_root_and_attention_crossing_counts_are_comparable_across_presets() {
         let mut view = bundled_manifest().unwrap().view().unwrap();
@@ -846,7 +877,7 @@ mod tests {
         assert_eq!(attention_counts, (1, 4));
     }
 
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     #[test]
     fn expanding_a_nested_scope_preserves_visible_root_order_and_selection() {
         let mut view = bundled_manifest().unwrap().view().unwrap();
@@ -905,7 +936,7 @@ mod tests {
         assert_eq!(visible(&view), before);
     }
 
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     #[test]
     fn search_reveals_only_selected_lazy_source_path_and_preserves_history() {
         use super::super::search::{Search, Target};
@@ -933,7 +964,7 @@ mod tests {
         assert_eq!(view.bookmark().focus, before.focus);
     }
 
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     #[test]
     fn lazy_port_search_matches_materialized_slots_fanout_and_history() {
         use super::super::search::{Search, Target};
@@ -974,7 +1005,7 @@ mod tests {
         assert!(view.bookmark() == before);
     }
 
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     #[test]
     fn planned_scope_sockets_match_expansion_in_drifting_attention() {
         let manifest = bundled_manifest().unwrap();
@@ -1086,7 +1117,7 @@ mod tests {
                 assert!(view.document.operator(child).is_none());
                 view.zoom(view.indices[&parent]);
                 assert!(view.document.operator(child).is_some());
-                #[cfg(unix)]
+                #[cfg(any(unix, windows))]
                 if parent == stack {
                     view.explosion = 1;
                     let scene = view.scene(120, 36, false, None);
@@ -1380,7 +1411,7 @@ mod tests {
         );
     }
 
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     #[test]
     fn nested_boundaries_project_the_original_connection_and_restore_the_local_view() {
         let node = |name: &str, scope: Option<&str>| Node {

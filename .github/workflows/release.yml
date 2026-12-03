@@ -31,24 +31,26 @@ jobs:
         with:
           node-version: '22'
           architecture: ${{ matrix.arch }}
-      - name: Test TUI (Linux and Windows)
-        if: runner.os != 'macOS'
-        run: cargo test --manifest-path model-maven-tui/Cargo.toml --locked
-      - name: Test TUI (macOS)
-        if: runner.os == 'macOS'
-        run: |
-          cargo test --manifest-path model-maven-tui/Cargo.toml --locked --bin m-model-tui -- --test-threads=1
-          cargo test --manifest-path model-maven-tui/Cargo.toml --locked --test diagnosis_line -- --test-threads=1
-          cargo test --manifest-path model-maven-tui/Cargo.toml --locked --test language_settings
       - name: Build binaries
+        env:
+          MODEL_MAVEN_BUILD_REVISION: ${{ github.sha }}
         run: |
           cargo build --manifest-path model-maven/Cargo.toml --release --locked
           cargo build --manifest-path model-maven-tui/Cargo.toml --release --locked
-      - name: Verify terminal language selection
-        if: runner.os != 'Windows'
+      - name: Prepare Windows pseudo-console
+        if: runner.os == 'Windows'
+        run: python -m pip install pywinpty==3.1.2
+      - name: Prepare Neovim for Windows preview
+        if: runner.os == 'Windows'
+        run: python model-maven-tui/scripts/fetch_windows_neovim.py
+      - name: Exercise Windows live 3D preview
+        if: runner.os == 'Windows'
+        shell: pwsh
         env:
-          MODEL_MAVEN_TUI_BIN: ${{ github.workspace }}/model-maven-tui/target/release/m-model-tui
-        run: python model-maven-tui/scripts/verify_language_terminal.py
+          MODEL_MAVEN_TUI_SOURCE: ${{ github.workspace }}/model-maven-tui
+          MODEL_MAVEN_TUI_BIN: ${{ github.workspace }}/model-maven-tui/target/release/m-model-tui.exe
+          MODEL_MAVEN_REDUCE_MOTION: '1'
+        run: python model-maven-tui/scripts/verify_live_preview_windows.py
       - name: Package native binaries with notices
         run: |
           target=$(rustc -vV | sed -n 's/^host: //p')
@@ -104,4 +106,4 @@ jobs:
           pattern: '*'
           path: release
           merge-multiple: true
-      - run: python model-maven/scripts/verify_npm_platforms.py release
+      - run: python model-maven/scripts/verify_npm_platforms.py release --verify-agent

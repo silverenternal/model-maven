@@ -186,7 +186,8 @@ fn built_in_layer_catalog_is_static_and_scoped_to_common_fields() {
 
 #[test]
 fn catalog_types_construct_and_run_in_the_selected_pytorch_environment() {
-    let python = std::env::var("MODEL_MAVEN_TEST_PYTHON").unwrap_or_else(|_| "python3".into());
+    let python = std::env::var("MODEL_MAVEN_TEST_PYTHON")
+        .unwrap_or_else(|_| if cfg!(windows) { "python" } else { "python3" }.into());
     if !Command::new(&python)
         .args(["-c", "import torch"])
         .status()

@@ -109,7 +109,7 @@ impl Background {
         }
     }
 
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     pub fn parse_osc(bytes: &[u8]) -> Option<Self> {
         let value = std::str::from_utf8(bytes).ok()?.strip_prefix("11;rgb:")?;
         let mut rgb = [0; 3];
@@ -127,7 +127,7 @@ impl Background {
     }
 }
 
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 pub fn motion_enabled() -> bool {
     std::env::var_os("MODEL_MAVEN_REDUCE_MOTION").is_none_or(|value| value != "1")
 }
@@ -157,16 +157,18 @@ fn system_terminal_width() -> Option<usize> {
         CONSOLE_SCREEN_BUFFER_INFO, GetConsoleScreenBufferInfo,
     };
 
-    let output = std::io::stderr();
-    let mut info = std::mem::MaybeUninit::<CONSOLE_SCREEN_BUFFER_INFO>::uninit();
-    // SAFETY: stderr owns the live handle and the call initializes info on success.
-    if unsafe { GetConsoleScreenBufferInfo(output.as_raw_handle(), info.as_mut_ptr()) } == 0 {
-        return None;
-    }
-    // SAFETY: GetConsoleScreenBufferInfo succeeded and initialized info.
-    let window = unsafe { info.assume_init() }.srWindow;
-    let width = i32::from(window.Right) - i32::from(window.Left) + 1;
-    usize::try_from(width).ok().filter(|width| *width > 0)
+    let width_of = |handle| {
+        let mut info = std::mem::MaybeUninit::<CONSOLE_SCREEN_BUFFER_INFO>::uninit();
+        // SAFETY: handle comes from live stdout/stderr and info is initialized on success.
+        if unsafe { GetConsoleScreenBufferInfo(handle, info.as_mut_ptr()) } == 0 {
+            return None;
+        }
+        let window = unsafe { info.assume_init() }.srWindow;
+        let width = i32::from(window.Right) - i32::from(window.Left) + 1;
+        usize::try_from(width).ok().filter(|width| *width > 0)
+    };
+    width_of(std::io::stdout().as_raw_handle())
+        .or_else(|| width_of(std::io::stderr().as_raw_handle()))
 }
 
 #[cfg(not(any(unix, windows)))]

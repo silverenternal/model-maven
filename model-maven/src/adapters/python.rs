@@ -9,6 +9,8 @@ use crate::{
 use serde_json::Value;
 #[cfg(unix)]
 use std::os::unix::{fs::OpenOptionsExt, process::CommandExt};
+#[cfg(windows)]
+use std::os::windows::process::CommandExt;
 use std::{
     io::{Read, Write},
     process::{Command, Stdio},
@@ -21,7 +23,6 @@ use std::{
 };
 
 static INTERRUPTED: AtomicBool = AtomicBool::new(false);
-#[cfg(unix)]
 static PREINSTALLED_INTERRUPT: AtomicBool = AtomicBool::new(false);
 pub struct PythonBackend {
     pub executable: String,
@@ -31,6 +32,16 @@ pub struct PythonBackend {
 #[cfg(unix)]
 extern "C" fn interrupt(_: libc::c_int) {
     INTERRUPTED.store(true, Ordering::Relaxed);
+}
+#[cfg(windows)]
+unsafe extern "system" fn interrupt(event: u32) -> i32 {
+    use windows_sys::Win32::System::Console::{CTRL_BREAK_EVENT, CTRL_C_EVENT};
+    if event == CTRL_C_EVENT || event == CTRL_BREAK_EVENT {
+        INTERRUPTED.store(true, Ordering::Relaxed);
+        1
+    } else {
+        0
+    }
 }
 #[cfg(unix)]
 struct InterruptGuard(libc::sighandler_t);
@@ -54,6 +65,33 @@ impl Drop for InterruptGuard {
     }
 }
 
+#[cfg(windows)]
+struct InterruptGuard(bool);
+#[cfg(windows)]
+impl InterruptGuard {
+    fn install() -> Self {
+        if !PREINSTALLED_INTERRUPT.swap(false, Ordering::Relaxed)
+            && !INTERRUPTED.load(Ordering::Relaxed)
+        {
+            INTERRUPTED.store(false, Ordering::Relaxed);
+        }
+        let installed = unsafe {
+            windows_sys::Win32::System::Console::SetConsoleCtrlHandler(Some(interrupt), 1) != 0
+        };
+        Self(installed)
+    }
+}
+#[cfg(windows)]
+impl Drop for InterruptGuard {
+    fn drop(&mut self) {
+        if self.0 {
+            unsafe {
+                windows_sys::Win32::System::Console::SetConsoleCtrlHandler(Some(interrupt), 0);
+            }
+        }
+    }
+}
+
 #[cfg(unix)]
 pub struct EarlyInterruptGuard(libc::sighandler_t);
 
@@ -67,10 +105,29 @@ impl Drop for EarlyInterruptGuard {
     }
 }
 
+#[cfg(windows)]
+pub struct EarlyInterruptGuard(bool);
+
+#[cfg(windows)]
+impl Drop for EarlyInterruptGuard {
+    fn drop(&mut self) {
+        PREINSTALLED_INTERRUPT.store(false, Ordering::Relaxed);
+        if self.0 {
+            unsafe {
+                windows_sys::Win32::System::Console::SetConsoleCtrlHandler(Some(interrupt), 0);
+            }
+        }
+    }
+}
+
 impl PythonBackend {
     /// Consumes a pending Ctrl+C signal for read-only UI loops that do not run a worker.
     pub fn take_interrupted() -> bool {
         INTERRUPTED.swap(false, Ordering::Relaxed)
+    }
+
+    pub fn request_interrupt() {
+        INTERRUPTED.store(true, Ordering::Relaxed);
     }
 
     #[cfg(unix)]
@@ -80,6 +137,16 @@ impl PythonBackend {
         EarlyInterruptGuard(unsafe {
             libc::signal(libc::SIGINT, interrupt as *const () as libc::sighandler_t)
         })
+    }
+
+    #[cfg(windows)]
+    pub fn prepare_interrupt_handling() -> EarlyInterruptGuard {
+        INTERRUPTED.store(false, Ordering::Relaxed);
+        PREINSTALLED_INTERRUPT.store(true, Ordering::Relaxed);
+        let installed = unsafe {
+            windows_sys::Win32::System::Console::SetConsoleCtrlHandler(Some(interrupt), 1) != 0
+        };
+        EarlyInterruptGuard(installed)
     }
 }
 
@@ -183,7 +250,12 @@ fn drain(
 ) -> Vec<u8> {
     let mut kept = Vec::new();
     let mut buffer = [0; 8192];
+    // User stderr can contain arbitrarily long lines. Keep the parser bounded;
+    // the separate log stream receives bytes when it is available.
+    const MAX_PROGRESS_LINE_BYTES: usize = 1024 * 1024;
+    const OMITTED_PROGRESS: &[u8] = b"MODEL_MAVEN_PROGRESS {\"event\":\"progress_line_omitted\",\"message\":\"An oversized progress line was omitted; see the worker log.\"}\n";
     let mut line_buffer = Vec::new();
+    let mut discard_line = false;
     let mut progress_file = progress_path.as_deref().and_then(open_progress_file);
     let capture_progress = forward_progress || progress_file.is_some();
     let mut log_file = log_path.as_deref().and_then(open_log_file);
@@ -197,17 +269,32 @@ fn drain(
             let _ = file.write_all(&buffer[..count]);
         }
         if capture_progress {
-            line_buffer.extend_from_slice(&buffer[..count]);
-            while let Some(end) = line_buffer.iter().position(|byte| *byte == b'\n') {
-                let line = line_buffer.drain(..=end).collect::<Vec<_>>();
-                record_progress_line(&mut progress_file, &line);
-                if forward_progress {
-                    emit_progress_line(&line);
+            for part in buffer[..count].split_inclusive(|byte| *byte == b'\n') {
+                if !discard_line {
+                    if line_buffer.len().saturating_add(part.len()) <= MAX_PROGRESS_LINE_BYTES {
+                        line_buffer.extend_from_slice(part);
+                    } else {
+                        if line_buffer.starts_with(b"MODEL_MAVEN_PROGRESS ")
+                            || (line_buffer.is_empty() && part.starts_with(b"MODEL_MAVEN_PROGRESS ")) {
+                            record_progress_line(&mut progress_file, OMITTED_PROGRESS);
+                            if forward_progress { emit_progress_line(OMITTED_PROGRESS); }
+                        }
+                        line_buffer.clear();
+                        discard_line = true;
+                    }
+                }
+                if part.last() == Some(&b'\n') {
+                    if !discard_line {
+                        record_progress_line(&mut progress_file, &line_buffer);
+                        if forward_progress { emit_progress_line(&line_buffer); }
+                    }
+                    line_buffer.clear();
+                    discard_line = false;
                 }
             }
         }
     }
-    if capture_progress && !line_buffer.is_empty() {
+    if capture_progress && !discard_line && !line_buffer.is_empty() {
         record_progress_line(&mut progress_file, &line_buffer);
         if forward_progress {
             emit_progress_line(&line_buffer);
@@ -217,7 +304,7 @@ fn drain(
 }
 
 fn request_training_timeout_stop(request: &Value) -> bool {
-    if request["operation"] != "train" {
+    if request["operation"] != "train" && request["operation"] != "generic_loop_train" {
         return false;
     }
     let (Some(checkpoint), Some(stop_file)) = (
@@ -264,9 +351,15 @@ fn request_training_timeout_stop(request: &Value) -> bool {
 impl Backend for PythonBackend {
     fn execute(&self, request: &Value) -> Report {
         let operation = request["operation"].as_str().unwrap_or("unknown");
-        let executable = request["runtime"]["python_executable"]
-            .as_str()
-            .unwrap_or(&self.executable);
+        let executable = match request["runtime"].get("python_executable") {
+            None | Some(Value::Null) => (!self.executable.trim().is_empty()).then_some(self.executable.as_str()),
+            Some(Value::String(value)) if !value.trim().is_empty() => Some(value.as_str()),
+            _ => None,
+        };
+        let Some(executable) = executable else {
+            return Report::error(operation, "PYTHON_SELECTION_REQUIRED", "未发现或指定 Python 解释器。",
+                "使用 --python 明确选择解释器后重试；Python worker 尚未启动。");
+        };
         let timeout = Duration::from_secs(
             request["runtime"]["timeout_seconds"]
                 .as_u64()
@@ -275,6 +368,14 @@ impl Backend for PythonBackend {
         );
         let mut request_envelope = request.clone();
         annotate_worker_request(&mut request_envelope);
+        // This per-process opt-in is used for an independent recheck. It must
+        // never change non-probe operations or imply that other inputs are pinned.
+        if operation == "probe"
+            && std::env::var_os("MODEL_MAVEN_FORCE_FRESH_FORWARD").as_deref()
+                == Some(std::ffi::OsStr::new("1"))
+        {
+            request_envelope["_disable_evidence_cache"] = Value::Bool(true);
+        }
         let encoded = serde_json::to_vec(&request_envelope).expect("JSON value serializes");
         if encoded.len() > 1024 * 1024 {
             return Report::error(
@@ -308,18 +409,22 @@ impl Backend for PythonBackend {
             );
         }
         let worker_path = worker_directory.path().join("worker.py");
-        #[cfg(unix)]
+        #[cfg(any(unix, windows))]
         let _interrupt = InterruptGuard::install();
         let mut command = Command::new(executable);
         command
             .arg("-u")
             .arg(&worker_path)
             .env("PYTHONDONTWRITEBYTECODE", "1")
+            .env("PYTHONUTF8", "1")
+            .env("PYTHONIOENCODING", "utf-8")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
         #[cfg(unix)]
         command.process_group(0);
+        #[cfg(windows)]
+        command.creation_flags(windows_sys::Win32::System::Threading::CREATE_NEW_PROCESS_GROUP);
         #[cfg(target_os = "linux")]
         {
             let owner_pid = std::process::id() as libc::pid_t;
@@ -455,6 +560,23 @@ impl Backend for PythonBackend {
                     }
                     #[cfg(not(unix))]
                     {
+                        if !interrupted && request_training_timeout_stop(request) {
+                            eprintln!("训练达到超时，等待步骤边界保存恢复点（最多 10 秒）…");
+                            let cleanup_deadline = Instant::now() + Duration::from_secs(10);
+                            let graceful_status = loop {
+                                match child.try_wait() {
+                                    Ok(Some(status)) => break Some(status),
+                                    Ok(None) if Instant::now() < cleanup_deadline => {
+                                        thread::sleep(Duration::from_millis(20));
+                                    }
+                                    _ => {
+                                        let _ = child.kill();
+                                        break child.wait().ok();
+                                    }
+                                }
+                            };
+                            break graceful_status;
+                        }
                         let _ = child.kill();
                         break child.wait().ok();
                     }

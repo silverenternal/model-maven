@@ -2,18 +2,189 @@
 
 **The Build System for Deep Learning Models**
 
-Model-Maven is an early Rust CLI prototype for inspecting native PyTorch models, probing a real example batch, editing a persistent model variant, and running managed, manual, or complete user-owned training loops with resumable checkpoints. The first workflow starts with a model and a batch; it does not require a training configuration.
+Model-Maven is an early engineering preview for building and inspecting models in a Neovim workspace backed by a Rust CLI. You can start from your own Python model, inspect a real batch, edit the source or supported Layers, and run supported training workflows. Python, model libraries and the runtime environment remain your choice.
 
-The [shared roadmap](todo.json) tracks the CLI backend and its companion TUI, including new model creation and integration milestones. Use `m-model doctor` for the capabilities of your installed binary.
+The [0.2.0-alpha.2 GitHub release](https://github.com/silverenternal/model-maven/releases/tag/v0.2.0-alpha.2) provides the native CLI, Web workbench and companion terminal launcher. Follow the platform-specific installation instructions on the release page. Run `m-model web` to design a model in the browser or `m-model mcp codex` to connect an installed Codex CLI to the current project.
 
 For a task-oriented walkthrough, start with the [CLI guide](docs/cli-guide.md). The [user-study protocol](docs/cli-user-study.md) is preparation material only; no real-participant comparison has been completed.
 
-## Quick start
+## Open the local Web workbench
+
+Use a current source build of `m-model` and run this from a model project.
+
+```sh
+m-model web
+```
+
+The executable contains the Web assets. The browser connects to the local process, and design, data, decisions, checks, runs and delivery share the project's Rust workspace. Use `m-model web --project /path/to/project --no-open` to copy the launch link into a browser. Use `m-model web --task <id>` or **Continue in browser** in a terminal modeling task to reopen that task. The terminal can reopen the shared graph and validated batch from the same project directory. Keep the launch link local.
+
+Runtime settings let you select an existing Python environment and explicitly inspect a module or run a bounded Gymnasium evaluation. A scoped NewEra client can be selected with `MODEL_MAVEN_NEWERA_CONFIG`. Web assets are built from `web/` with `npm ci --prefix web` and `npm --prefix web run build` when editing the interface.
+
+## Start the unified workspace from source
+
+You need Neovim 0.10 or newer, Rust 1.88 or newer, the companion [model-maven-tui](https://github.com/silverenternal/model-maven-tui) checkout, and an existing Python environment containing your project's dependencies. For PyTorch model operations that environment needs a compatible PyTorch installation. No framework is installed or selected automatically.
+
+Build the two checkouts and start the workspace in your model project, replacing the paths with your own:
+
+```sh
+cargo build --release --locked --manifest-path /path/to/model-maven/Cargo.toml
+cargo build --release --locked --manifest-path /path/to/model-maven-tui/Cargo.toml
+cd /path/to/your/model-project
+/path/to/model-maven-tui/target/release/m-model-tui \
+  --cli /path/to/model-maven/target/release/m-model --project "$PWD"
+```
+
+For a new model, open an empty project and choose **Open graph canvas**. Start with a single stream, two-input merge or residual scaffold, or add individual nodes. Select a connection to insert an operator, choose a factory from the selected runtime or your own project, and edit its parameters and ports. Drag from an output to an input to connect branches; move a block onto another block to review a supported sequential reorder. Clicking a block opens its details. `Tab`, arrow keys and `Enter` provide keyboard navigation; `n` follows the suggested next action and `m` lists graph actions.
+
+Choose an input or output node to connect a CSV batch, class-folder images or a custom batch factory. For training, select an output and declare its target and loss. Save the graph, review and generate a new Python module, then review its selection as the project model and apply the declared data. These are separate confirmations; an existing source file is retained. Preview a real batch and run a forward pass before preparing a trial. The graph planner checks declared structure and selected data mappings, but only execution can reveal actual import, tensor and runtime behavior. The graph and source workflows described here have not yet completed release acceptance.
+
+The alternate sequential builder remains available for supported layer stacks and saves a `model-maven.json` declaration. Its example models and synthetic input are optional starting points.
+
+For class-folder image datasets, the graph canvas can connect a classification directory as real data. The separate legacy image-classification builder can also create a preset project. Its model choices come from the current CLI and selected runtime; after reviewing the class folders and creation plan, use the result actions to preview a real image batch, run forward and prepare a trial. This path saves an image-classification `model-maven.json` with the preset, data path and ordered class names. Open the image project to save the current training settings, link an exported supervision bundle, or snapshot the saved `classification.py` and link that snapshot. To rebuild, copy the declaration, images and any referenced files into a new project, open it in the TUI, or preview `m-model create --recipe model-maven.json` and apply its plan revision. The data path is resolved in the new project; external absolute paths remain external. Rebuilding checks class order and snapshot integrity, but does not copy or fingerprint image contents, other imported code or the environment. Source snapshots are editable project code: review them and their data paths. Supervision still requires explicit import and rebinding, and does not enable itself during training.
+
+To transfer an image project, choose **Save project runtime paths** to record its project-local working directory and ordered module search directories. Rebuilding resolves those paths in the target project; it does not transfer or select the Python interpreter. Then choose **Package project for transfer**. The declaration and its referenced source snapshot and supervision file are included automatically; choose project-local data, other imported files and environment files explicitly, then review the complete file list before creating a new directory. The picker offers statically discovered source and possible environment files as suggestions; it does not execute imports or prove dependencies are complete. The CLI equivalent is `m-model recipe-bundle --output transfer --include images --include requirements.txt`; preview first and use `--apply --if-plan <revision>` to create it. The package does not discover every import, include external paths, install libraries or set up an environment. Review selected data and credentials before sharing. If no source snapshot is linked, rebuilding uses the preset and excludes edits to `classification.py`.
+
+For a saved explicit graph, choose **Package graph project** in the graph actions. The graph declaration is included; select the model's source, data, supervision and environment files explicitly. Static file suggestions do not establish that every dependency has been found. Review the full file list, including any sensitive files, before creating or sharing the package. The CLI preview is `m-model recipe-bundle --graph --output transfer --include my_model.py`; add `--apply --if-plan <revision>` using the returned revision to create it. The target still needs its own runtime setup and any omitted external resources.
+
+For a saved scaffold declaration, choose **Package project** in the model builder, or preview `m-model recipe-bundle --scaffold --output transfer --include my_model.py`. This includes `model-maven.json` and its referenced supervision file after checking the reference digest. Other source, data and environment files must be selected; the destination still needs the appropriate runtime and supervision rebind. As with graph packages, dynamic imports and external dependencies may be missing.
+
+Graph and scaffold packages contain `model-maven-transfer.json` with project-relative runtime path hints when available. In the target workspace, open runtime paths with `K` and choose **Load migration path hints into this session**. Review available and missing directories before applying them; use **Save current paths to project** separately if they should persist. External working directories and the selected Python interpreter are not copied. File suggestions can include sources observed in earlier forward passes; they may have changed and do not prove dependency coverage.
+
+After connecting a real input, reopen the saved model canvas and choose **Load project input** to include its factory, binding and parameters in `model-maven.json`. Review and save the new build. To rebuild elsewhere, provide the referenced Python factory, data files and environment in the new project, then preview `m-model scaffold --recipe /path/to/model-maven.json --write-recipe` and apply its reported plan revision. Paths in factory parameters remain project-relative; the declaration does not package datasets or install dependencies. Factory parameters are stored in the declaration, so use runtime environment mechanisms for credentials.
+
+The workspace and canvas flag a saved project input that differs from the declaration; the canvas also flags changed training settings selected in the current session. From the input-save or trial result, review and save those settings directly to the declaration without regenerating the model. Alternatively, load them into the canvas and review a new build. A previously captured forward input can be reused for a source-edit preview and its independent recheck; the original capture remains available separately.
+
+From a saved canvas input, **Connect CSV data** opens the CSV setup. Declared input and output names are offered as candidates, and readable ordinary CSV headers can be selected in order; manual names remain available for other adapters or headers. A header is only a local suggestion: preview the input and run the model to check the actual binding.
+
+After changing a starter model's input routes in the assembly workspace, reopen the canvas and choose **Load saved assembly** to bring its component bindings, input routes and encoder output modes into the draft. Review and generate to save them in the declaration as defaults for the new model. Other custom model parameters cannot yet be synchronized by this canvas and are reported instead of silently dropped.
+
+If `model-maven.json` contains a `training` declaration, `m-model try --training-recipe model-maven.json --steps 1` runs a trial with its mode, entry and parameters. `m-model train --training-recipe model-maven.json --steps 100` starts a new training run. Set the Python environment and data independently; the recipe does not install dependencies or enable supervision. Training recipe settings cannot be combined with explicit training mode, entry, step/loop parameters, repeat, resume or migration options. When the declaration includes an optimizer, explicit optimizer options also conflict; remove them to use the declared settings.
+
+In the workspace, the trial and training mode picker places the current project's saved mode (or a still-current session choice) first and labels its source. The matching entry and parameters are presented for review; a different mode remains selectable. For the same model, entry and training mode, the optimizer settings selected in a trial can be reused when preparing training during that session. Changing the project configuration invalidates the previous session defaults. After selecting training settings and an optimizer, use **Load training settings** in the canvas to save them in the declaration; factories and parameters remain visible in the file.
+
+For an existing Python model, connect its model factory and a representative input in the workspace panel. The main buffer is available for editing source and adapters. Choose your Python environment before running a forward observation and review the execution confirmation.
+
+To open the same workspace inside an existing Neovim or LazyVim session, add the companion checkout as a local plugin and run `:ModelMaven`. The [workspace guide](https://github.com/silverenternal/model-maven-tui/blob/main/docs/unified-workspace-guide.md) explains configuration, navigation and exit; the [existing-project guide](docs/existing-project-adaptation.md) covers adapters and runtime paths. If you have built the private packaged preview locally, installation instructions are in its `dist/local-preview/README.md`.
+
+
+### AI assistance on the graph canvas
+
+Build both the CLI and TUI from source and use an installed Codex CLI that supports `app-server`. Open **AI collaboration** from the empty canvas or the **Design** toolbar. This menu reports missing prerequisites, offers a Codex login check, and lets you pause or enable AI for the current workspace. Use **Ask AI** from a node menu or **Ask AI about this connection** from a wire. **Load installed operators** reads constructor signatures in the selected Python environment after the usual confirmation.
+
+**Review what will be sent** shows the selected node or wire, port contracts, permitted parameters, and available tools for the request. The prompt and this context go to the endpoint configured in Codex. Project source, absolute project paths, input rows and model weights are excluded from the canvas context. Review identifiers and column names before sending. The assistant proposes changes. Use **Apply to draft** to apply, **Adjust value** to replan, or the normal canvas undo to revert. To verify, choose **Replay captured input** when available. A batch run and a draft plan report separate results.
+
+The **AI collaboration** menu lets you start a **New conversation** and inspect or continue a live conversation from **Conversation history**. Each turn reads a fresh selection snapshot. History is kept in memory for the open workspace. An interrupted or disconnected conversation remains readable while the workspace stays open. A batch proposal shows the affected nodes, connections, parameters, and shared call sites together. Confirm once to apply the batch as a single undo step.
+
+After a failed canvas forward, choose **Diagnose and test a repair**. Review the measured operands, affected calls and sources. **Trial** asks for authorization to replay the original captured input in a fresh worker with newly initialized weights. A passing receipt enables **Apply to draft**. Adjusting the proposal requires a new trial. Applying the repair uses the normal canvas undo history.
+
+From the whole-canvas AI menu, choose **Build from a CSV with AI**. Select a CSV and authorize discovery of the installed optimizers and layers. The proposal uses the selected header, discovered factories and manually marked ports. Review and adjust the field mappings, losses, optimizer, constructor parameters and proposed rules. **Validate** previews the batch, runs a forward pass and executes one managed training update with temporary weights. The reviewed result reports the applicable draft rule coverage. Use **Save** and **Generate** when the verified draft is ready.
+
+Codex inherits the environment of the terminal or Neovim process. If your desktop uses a proxy, provide its configured URL through `HTTPS_PROXY` in the process that launches Model-Maven or Neovim.
+
+Set `MODEL_MAVEN_CODEX` to use a different Codex executable. Use `MODEL_MAVEN_AI=0` to disable the built-in provider for a standalone session. In Neovim, use `require('model_maven').setup({ ai = { codex = '/path/to/codex' } })` or set `ai = false`. Manual editing and the project-scoped external API are available independently of the built-in provider.
+
+### Connect an external agent
+
+From a model project, run `m-model mcp codex` to open Codex with the local Model Maven MCP server for that session. Ask Codex to inspect the graph using `maven_snapshot`. Use `--project DIRECTORY` to select a different project or `--grant ID` for an existing task grant. Arguments after `--` go to Codex, for example `m-model mcp codex -- exec "Inspect the model using maven_snapshot"`. The Web workbench's **Workspace → Connect Codex** also provides the project-specific configuration for an existing Codex installation.
+
+Run `m-model mcp serve --project /path/to/project` for a read-only stdio connection. Use `m-model agent describe` to discover the same JSON tool contract from the shell. In the Web workbench, save a modeling task and open **External agent access** to issue a short-lived grant and copy the MCP or Codex configuration. In the shared terminal canvas, press `Space m a` for the same task and proposal.
+
+The [Agent API contract](docs/contracts/agent-api-v1.md) covers project permissions, reusable evidence receipts, training, and revocation.
+
+### Optional NewEra repair evidence
+
+Start NewEra's local governance HTTP service with a scoped snapshot and its approved indexes. Use a scope whose excerpts you can share with your configured Codex endpoint. Model-Maven sends NewEra a bounded query built from the failing operator, measured operand shapes and the PyTorch version when available. Configuration, token paths, the conversation, source code, and batch values are excluded from the query.
+
+An existing connection file uses this format.
+
+```json
+{
+  "endpoint": "http://127.0.0.1:8765",
+  "token_file": "/absolute/private/path/to/newera-token",
+  "expected_snapshot_id": "<snapshot_id from the configured NewEra snapshot>",
+  "timeout_seconds": 25
+}
+```
+
+Open **AI collaboration → NewEra** to enter the connection details or select an existing JSON file. Provide the path to NewEra's owner-only token file. **Test NewEra connection** sends a fixed sample query and verifies authorization and the pinned snapshot through the same query and read endpoints used for repairs. It accepts an empty hit list and displays connection and authorization errors in the menu. Workspace preferences are saved in the local Neovim state directory.
+
+For launcher defaults use `MODEL_MAVEN_NEWERA_CONFIG` or the Neovim option `ai = { newera_config = '/absolute/path/to/config.json' }`. Set that option to `false` to disable NewEra regardless of workspace preferences.
+
+Choose **Diagnose and test a repair** on a failed forward. The lookup submits a query against the pinned snapshot and reads its published result through NewEra's authorization checks. Use **s** in the reply to inspect sources. Batch review retains the source references for that turn. A missing, busy or unauthorized service leaves the measured graph available for repair. The client accepts local loopback HTTP, with a 1–45 second query-and-read timeout. Configure NewEra's snapshot, index and GPU separately.
+
+For a design question, select an input, output or component and choose **Suggest using project conventions** in its AI menu. This searches the authorized snapshot using the selected contract and exposes the publication's source records and version in the proposal review. For conflicting references, specify the convention to follow in a follow-up request. The editor can proceed with an explicit choice if no evidence is available.
+
+### Model design with project evidence
+
+In **Build from a CSV with AI**, choose a CSV and discover the runtime
+components. Choose **Include a custom loss module** to inspect the actual
+callables from that module. A project objective can use an observed callable
+with two positional inputs and declared numeric or boolean parameters.
+Describe the desired model and select the permitted NewEra sources. The
+builder can propose fresh input and output ports on an empty canvas. In the
+review, mark the output, adjust its settings and run one temporary update
+before applying the change. Supported evidence is visible in the affected
+block's **Show project evidence** action and is rechecked before reuse.
+
+A NewEra client config can define up to four design categories using
+`design_sources`. Each entry has a display `label`, a `topic` of
+`project`, `inputs`, `components` or `training`, and an optional exact
+`source_family`, array of stable `record_ids`, or exact `source_revisions`
+from that published snapshot.
+An empty list uses the authorized snapshot. NewEra verifies the quoted spans
+against stored records. Code expansion uses NewEra's Python fragment and
+optionally code-graph endpoints. Set `code_graph_name` to the scoped graph
+published by NewEra to enable graph relationships.
+
+In the canvas, open **AI collaboration → Start a modeling task**. Use
+**Plan with AI** to review the steps and **Approve temporary checks** to
+set a check budget. The task can capture an input, test candidates and read
+their receipts within that approval. **Temporary checks and receipts** and
+**Evidence searches** show work in progress. After reopening the project,
+use **Resume pending review** to return to the candidate you were inspecting.
+Use **Review delivery** to save the reviewed graph, generated Python and
+project binding together.
+
+For a custom loss with no mutable state outside the model, the author can
+declare `custom_loss.MODEL_MAVEN_STATELESS = True` so a generated graph
+training step can resume with that loss. Checkpointable model parameters and
+buffers are saved through the model's state dictionary.
+
+Select a branch or output, open **AI collaboration**, and choose
+**Compare two designs with AI**. Capture the current batch if needed.
+Compare actual output shapes, parameter counts and failures on the same inputs.
+When managed training and loss targets are configured, **Try one update each**
+also checks matched target digests, finite loss and draft supervision.
+Each candidate uses freshly initialized weights. Matching seeds keep the
+initialization policy comparable across architectures. The editor applies only
+a verified candidate that still matches the draft and captured batch.
+
+### Project experiences in NewEra
+
+Use **Save experience** on a candidate's actual trial result to review
+the bounded record before publishing it. For a NewEra installation with
+write access to a dedicated local audit scope, add an `experience_writer`
+object to the workspace's private NewEra config with the absolute `python`
+path for the NewEra environment, the absolute active `snapshot_file`,
+the authorized `dataset_id`, and an HTTPS `source_url` for the project.
+Launch Model-Maven with the same NewEra runtime mounts as the read service.
+The writer uses the installed NewEra package to ingest, index and revoke
+records. It updates the pin in this client config and the matching service
+snapshot. Use one writer config per writable scope. If publication is
+interrupted, retry the original action to reconcile its receipt.
+
+Use **Manage project experiences** in the NewEra settings to view publication
+status or withdraw a record. In a graph with an observed runtime, use
+**Find verified project experience** from a node or failure. Results include
+the original evidence strength and only match the recorded topology and
+PyTorch version. Apply a proposed change after replaying the current batch.
+
+## CLI quick start
 
 Requirements:
 
 - Rust 1.88 or newer (the project uses edition 2024 and let chains).
-- Python 3 with `venv` and `pip`; declare PyTorch and project dependencies in `requirements.txt`.
+- An existing Python environment with the dependencies your project needs. `venv`, `pip` and a `requirements.txt` are only needed if you choose the optional environment setup below.
 - A Python module in the current project that returns an `nn.Module` and, for a forward probe, a representative batch.
 
 Install the CLI from this repository, then declare dependencies in the model project:
@@ -29,7 +200,7 @@ torch
 # Add the packages imported by your model and data code.
 ```
 
-Run setup and capability checks from that model project:
+To use an environment you already manage, select it with `--python /path/to/python` on a command, or configure the project interpreter in the workspace. The following is an **optional** pip-based setup for a project that wants Model-Maven to create and manage a venv:
 
 ```sh
 m-model env setup
@@ -37,13 +208,13 @@ m-model env check
 m-model doctor
 ```
 
-`env setup` resolves wheel packages without installing into the base interpreter, writes `requirements.lock.txt` with exact versions and SHA-256 hashes, creates the selected project venv (default `.venv`), installs from the lock, and runs `pip check`. Put a PyTorch wheel-compatible requirement in `requirements.txt`; choose the index and version appropriate for the machine. Set private indexes and wheelhouse locations in pip config or `PIP_INDEX_URL`/`PIP_FIND_LINKS`, since requirements-file index directives and direct URL dependencies cannot be replayed from the lock. A requirements file may include other project files with `-r` or `-c`, and those inputs are included in the lock freshness check. Source builds, VCS and editable requirements are rejected. The lock does not store package indexes or credentials, vendor wheels, or pin operating-system libraries and accelerator drivers.
+`env setup` resolves wheel packages without installing into the base interpreter, writes `requirements.lock.txt` with exact versions and SHA-256 hashes, creates the selected project venv (default `.venv`), installs from the lock, and runs `pip check`. Declare the packages your project needs in `requirements.txt`; include a compatible PyTorch wheel only when using PyTorch-based model features, and choose indexes and versions appropriate for the machine. Set private indexes and wheelhouse locations in pip config or `PIP_INDEX_URL`/`PIP_FIND_LINKS`, since requirements-file index directives and direct URL dependencies cannot be replayed from the lock. A requirements file may include other project files with `-r` or `-c`, and those inputs are included in the lock freshness check. Source builds, VCS and editable requirements are rejected. The lock does not store package indexes or credentials, vendor wheels, or pin operating-system libraries and accelerator drivers.
 
 Subsequent commands automatically use the environment selected by the last successful setup (default `.venv`). An explicit `--python /path/to/python` always takes precedence. To inspect or update the lock separately, use `m-model env lock` or `m-model env lock --refresh`; setup reuses an unchanged lock and refuses to overwrite an existing incompatible virtual environment. `m-model env check` and a later `m-model env setup` reuse the selected path; `--venv` can override it.
 
 To inspect optional ML/RL packages without changing that environment, use `m-model env libraries`; `m-model env probe --library <id>` explicitly checks importability. Add `--check-runtime` for bounded CPU smoke profiles on selected supported packages. None of these commands install dependencies or bind a Trainer. See [environment adapter boundaries](docs/environment-adapters.md).
 
-To prepare same-ABI offline install materials, use `m-model env wheelhouse archive`, inspect them with `m-model env wheelhouse check`, and install them into an already created environment with `m-model env wheelhouse replay --venv .venv`. The archive uses the active pip source configuration, stores only package names/versions and wheel hashes, and refuses missing, modified, or ABI-incompatible material. It does not include the operating system, accelerator drivers, CUDA/ROCm runtime, or datasets; it is not a cross-machine reproducibility guarantee.
+To prepare same-ABI offline install materials, use `m-model env wheelhouse archive`, inspect them with `m-model env wheelhouse check`, then create a new environment with `m-model env wheelhouse replay --create --venv .venv-offline`. The destination must not exist; an existing environment is not modified. The new environment is not automatically selected as the project interpreter. The archive uses the active pip source configuration, stores only package names/versions and wheel hashes, and refuses missing, modified, or ABI-incompatible material. It does not include the operating system, accelerator drivers, CUDA/ROCm runtime, or datasets; it is not a cross-machine reproducibility guarantee.
 
 The repository includes a shared-module example:
 
@@ -89,6 +260,12 @@ m-model model mark \
 ```
 
 This reruns a real forward, rejects ports that were not observed, and stores project source/configuration fingerprints in `.model-maven/semantic-marks.json`. The role is always authored by the user. Use `m-model model marks` to list marks and inspect source staleness, or add `--model` and `--batch` to re-probe current module/port/config bindings. `m-model model retag --id ...` explicitly updates a mark after review; `m-model model unmark --id ...` deletes that exact ID. A mark is descriptive until you add a rule; rules stay off unless training explicitly receives `--apply-supervision`, and only implemented rule/mode combinations run. See [model port contracts and semantic marks](docs/model-contracts.md) for coverage limits.
+
+To reuse supervision in another project, the workspace offers **Export supervision** and **Import supervision** in its supervision actions. The export contains the authored roles, rules, parameters and source identities, so choose a destination appropriate for that information. Import previews the marks and verifies both the file hash and the target project's semantic-state revision again when applying. Imported marks are deliberately unbound: run a fresh forward and rebind each mark to an observed port before using its rules. For custom rules, the matching source must also be available and pass its normal identity checks in the target environment. Importing does not install dependencies or execute custom rules.
+
+An existing canvas can link an exported supervision file in `model-maven.json` using a project-relative path and SHA-256. Copy that file along with the declaration when rebuilding elsewhere, then use **Import referenced supervision** and rebind its marks. The reference is not an active rule set and does not automatically enable training supervision; importing verifies the referenced file has not changed.
+
+After a current forward, choose **Inspect a port and its rules** or select an observed tensor-link endpoint to see that port's marks and rules, add a rule, or launch a new supervision preview. The port view can also search up to eight recent non-running run records for matching marks. Earlier results describe their original execution and may use different data or settings; they are not evidence about the current input.
 
 The complex acceptance fixture also demonstrates a local contract repair: a 48-feature video encoder reaches a fusion projection configured for 32 features. The first command is expected to report the mismatch; the Layer edit creates a persistent `working` variant, validates a real batch, and the final command reloads it in a new process:
 
@@ -506,9 +683,9 @@ m-model layer undo --target source
 m-model layer redo --target source
 ```
 
-The source `set` processor supports built-in editable Layer types and parameterless project-defined `nn.Module` constructors with explicit keyword-capable signatures when each constructor call and runtime Layer instance map uniquely to one another. It reports project constructor fields in `layer show`, updates explicit positional or keyword arguments, or adds a missing keyword to a one-line call. The generic handler currently accepts custom modules with no parameters or buffers; weighted custom modules need an explicit state-migration handler. Custom source fields are available only with `--target source`; persistent variants keep their narrower built-in reconstruction handlers. Source structural CRUD supports direct assignments such as `self.encoder = nn.Sequential(...)`, `self.blocks = nn.ModuleList([...])`, and `self.branches = nn.ModuleDict({...})`, with unique source locations and built-in or importable Python factory Layers; custom containers, shared containers/layers, ambiguous or repeated callsites, and compound one-line assignments are rejected. A grouped structure plan may contain up to 64 `add`/`replace`/`remove` operations across those containers and source files. Each plan must contain only structure operations or only parameter `set` operations; mixed plans are rejected with a diagnostic. Python factories are written into the generated source as ordinary imports and explicit JSON parameters, so the resulting code remains readable and runnable without Model-Maven. Registered component factories are resolved and schema-checked before editing; the patch records the selected component version and manifest hash as a source comment, while the project's Python environment remains responsible for installing and pinning the package. Rebuilds preserve child order and unchanged child objects; Sequential names stay intact, ModuleList indexes are renumbered after structural changes, and ModuleDict branch names and order are retained. New/replacement modules get deterministic isolated initialization seeds so they do not consume random numbers intended for later model construction. Source plans save before/after snapshots and a recovery journal under `.model-maven/source-edits`, replace each file atomically, then reload the model in a fresh worker and run a forward check when a batch was supplied. Failed reload/forward validation triggers an automatic rollback of the whole plan. If interrupted during a multi-file commit, the next source history/edit command resumes it from the journal; an unexpected file hash stops recovery and preserves the journal for manual resolution. Undo/redo checks all file hashes and refuses to overwrite later manual edits. The interactive workbench has preview/confirmation flows for grouped source `set` and grouped Sequential/ModuleList/ModuleDict CRUD.
+The source `set` processor supports built-in editable Layer types and parameterless project-defined `nn.Module` constructors with explicit keyword-capable signatures when each constructor call and runtime Layer instance map uniquely to one another. It reports project constructor fields in `layer show`, updates explicit positional or keyword arguments, or adds a missing keyword to a one-line call. The generic handler currently accepts custom modules with no parameters or buffers; weighted custom modules need an explicit state-migration handler. Custom source fields are available only with `--target source`; persistent variants keep their narrower built-in reconstruction handlers. Source structural CRUD supports direct assignments such as `self.encoder = nn.Sequential(...)`, `self.blocks = nn.ModuleList([...])`, and `self.branches = nn.ModuleDict({...})`, with unique source locations and built-in or importable Python factory Layers; custom containers, shared containers/layers, ambiguous or repeated callsites, and compound one-line assignments are rejected. A grouped structure plan may contain up to 64 `add`/`replace`/`remove` operations across those containers and source files. A mixed source plan can apply parameter `set` operations before structural operations; overlapping targets, edits to the same source line, and ambiguous order are rejected. The preview evaluates the combined in-memory candidate; source is reloaded and validated after commit. A local CLI and workspace walkthrough covered coordinated dimension changes and a structural addition; other models and edit patterns still require validation. Python factories are written into the generated source as ordinary imports and explicit JSON parameters, so the resulting code remains readable and runnable without Model-Maven. Registered component factories are resolved and schema-checked before editing; the patch records the selected component version and manifest hash as a source comment, while the project's Python environment remains responsible for installing and pinning the package. Rebuilds preserve child order and unchanged child objects; Sequential names stay intact, ModuleList indexes are renumbered after structural changes, and ModuleDict branch names and order are retained. New/replacement modules get deterministic isolated initialization seeds so they do not consume random numbers intended for later model construction. Source plans save before/after snapshots and a recovery journal under `.model-maven/source-edits`, replace each file atomically, then reload the model in a fresh worker and run a forward check when a batch was supplied. Failed reload/forward validation triggers an automatic rollback of the whole plan. If interrupted during a multi-file commit, the next source history/edit command resumes it from the journal; an unexpected file hash stops recovery and preserves the journal for manual resolution. Undo/redo checks all file hashes and refuses to overwrite later manual edits. The interactive workbench has preview/confirmation flows for grouped source `set` and grouped Sequential/ModuleList/ModuleDict CRUD.
 
-Grouped source structural plans accept only `add`, `replace` and `remove` operations together; mixing `set` or `custom` into the same transaction is rejected. The handler targets directly assigned, uniquely located `nn.Sequential`, `nn.ModuleList`, and `nn.ModuleDict` containers. Custom containers and assembly-target edits are not implemented. For broader custom graph changes, use a persistent variant or a Layer Edit Provider. Source factories are emitted as explicit Python calls; subsequent package upgrades are ordinary source/environment changes and are not pinned by the source editor.
+Grouped source plans support parameter `set` operations before structural `add`, `replace` and `remove` operations, subject to the ordering and overlap restrictions above. Custom edit-provider operations cannot be mixed into this source transaction. The structural handler targets directly assigned, uniquely located `nn.Sequential`, `nn.ModuleList`, and `nn.ModuleDict` containers. Custom containers and assembly-target edits are not implemented. For broader custom graph changes, use a persistent variant or a Layer Edit Provider. Source factories are emitted as explicit Python calls; subsequent package upgrades are ordinary source/environment changes and are not pinned by the source editor.
 
 For custom containers or graph-specific edits, add a local provider instead of changing Model-Maven core. A provider may be called directly or registered as a versioned project component. To avoid hand-assembling the package protocol, scaffold a distributable Layer factory or Layer Edit Provider:
 
@@ -689,7 +866,7 @@ For Zsh, run `autoload -Uz compinit; compinit` and then `source <(m-model comple
 ## Current boundaries
 
 - Execution is CPU-only and limited to model construction, inspection, one-batch forward probing, a user-defined scalar-loss backward check, managed/manual AdamW trials, user-owned full-loop trials and foreground training with explicit opt-in state restoration, managed/manual foreground or Linux-supervised background training with explicit checkpoint resume, verified training-run export, and the implemented variant edits. External loops remain user-owned; when `--apply-supervision` is enabled, only loops using `context.supervised_step`, `context.backward`, and registered optimizer hooks receive the marked-port rule checks. Other forward/backward/optimizer behavior remains unverified. Run inputs/results persist; GPU scheduling and cross-environment state migration are not implemented.
-- `m-model env lock/setup/check` resolves wheel-only Python dependencies, records exact package versions and wheel hashes, installs them in the selected project venv (default `.venv`), and checks Python ABI, requirements inputs, package versions, and `pip check`. `m-model env wheelhouse archive/check/replay` stores and verifies local hash-checked wheels and installs them offline into an existing same-ABI venv. The resolved closure must include `torch`; pip configuration supplies package sources without writing index URLs or credentials to the lock or archive index. The workflow does not build source/VCS/editable dependencies or capture OS/accelerator libraries. Existing incompatible environments are left in place and reported.
+- `m-model env lock/setup/check` resolves wheel-only Python dependencies, records exact package versions and wheel hashes, installs them in the selected project venv (default `.venv`), and checks Python ABI, requirements inputs, package versions, and `pip check`. `m-model env wheelhouse archive/check/replay` stores and verifies local hash-checked wheels and installs them offline into an existing same-ABI venv. The resolved closure contains the declared packages and their dependencies; pip configuration supplies package sources without writing index URLs or credentials to the lock or archive index. The workflow does not build source/VCS/editable dependencies or capture OS/accelerator libraries. Existing incompatible environments are left in place and reported.
 - The Python worker runs with the same operating-system permissions as the invoking user. The timeout is process management, not a security sandbox; do not use untrusted model code.
 - A variant pins observed Python source, registered component manifest hashes, and the PyTorch version. Changes to pinned files or a PyTorch version mismatch are rejected. Formal training runs additionally fingerprint the Python/ABI/platform, PyTorch build and installed distribution inventory; repeat/resume checks it before running steps. The inventory fingerprint does not hash installed package files and cannot recreate the environment. The recipe records structure, not trained weights, and currently uses an absolute project path.
 - Complex dynamic graphs can be inspected only to the extent that their real forward works for the supplied batch. This prototype does not promise static shape inference, exhaustive branch coverage, arbitrary graph rewiring, or training-state correctness.
@@ -726,3 +903,10 @@ PyTorch integration cases use `python3` by default. Set `MODEL_MAVEN_TEST_PYTHON
 ## Project status
 
 The [shared roadmap](todo.json) defines two release journeys: build a custom model from an empty directory and repair an existing PyTorch model. [Acceptance records](docs/acceptance/README.md) describe the tested scope of earlier CLI and backend snapshots.
+
+For a `model probe` that must execute a new forward instead of reusing eligible
+evidence, set `MODEL_MAVEN_FORCE_FRESH_FORWARD=1` for that CLI process. The
+report's `forward_execution` field distinguishes `executed` from `reused`;
+older versions that do not provide this field leave execution status unknown.
+This setting does not pin weights, input data, external libraries, or later
+changes, and does not affect other operations.

@@ -66,11 +66,11 @@ pub(crate) enum ProjectState {
 struct WelcomeContent {
     copy: WelcomeCopy,
     name: String,
-    status: &'static str,
+    status: Option<&'static str>,
 }
 
 impl WelcomeContent {
-    fn new(copy: WelcomeCopy, root: &Path, state: ProjectState) -> Self {
+    fn new(copy: WelcomeCopy, root: &Path, state: Option<ProjectState>) -> Self {
         let name = root.file_name().map_or_else(
             || copy.directory.to_owned(),
             |name| {
@@ -80,48 +80,51 @@ impl WelcomeContent {
                     .join(" ")
             },
         );
-        let status = match state {
+        let status = state.map(|state| match state {
             ProjectState::Configured => copy.resume,
             ProjectState::Unconfigured => copy.connect,
             ProjectState::NeedsReview => copy.review,
             ProjectState::Unavailable => copy.unavailable,
-        };
+        });
         Self { copy, name, status }
     }
 
     fn project_line(&self, width: usize) -> String {
-        let reserved = text::display_width(self.status) + 3;
+        let Some(status) = self.status else {
+            return text::truncate(&self.name, width);
+        };
+        let reserved = text::display_width(status) + 3;
         let name = text::truncate(&self.name, width.saturating_sub(reserved));
         if name.is_empty() {
-            text::truncate(self.status, width)
+            text::truncate(status, width)
         } else {
-            format!("{name} · {}", self.status)
+            format!("{name} · {status}")
         }
     }
 }
 
 #[derive(Default)]
 pub(crate) struct Handoff {
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     screen: Option<crate::terminal::menu::Screen>,
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     motion: Option<bool>,
 }
 
 impl Handoff {
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     pub(crate) fn motion_enabled(&self) -> bool {
         self.motion.unwrap_or_else(layout::motion_enabled)
     }
 
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     pub(crate) fn toggle_motion(&mut self) -> bool {
         let enabled = !self.motion_enabled();
         self.motion = Some(enabled);
         enabled
     }
 
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     pub(crate) fn enter_screen(&mut self) -> io::Result<()> {
         if self.screen.is_none() {
             self.screen = Some(crate::terminal::menu::Screen::open()?);
@@ -130,7 +133,7 @@ impl Handoff {
     }
 
     pub(crate) fn present(self, page: &str) -> io::Result<()> {
-        #[cfg(unix)]
+        #[cfg(any(unix, windows))]
         if let Some(screen) = self.screen {
             return unix::present(screen, page);
         }
@@ -146,7 +149,7 @@ impl Handoff {
         locale: Locale,
     ) -> io::Result<Option<Self>> {
         let copy = copy_for_locale(locale);
-        run(&WelcomeContent::new(copy, root, state), self)
+        run(&WelcomeContent::new(copy, root, Some(state)), self)
             .map_err(|error| io::Error::new(error.kind(), format!("{}: {error}", copy.failed)))
     }
 }
@@ -159,13 +162,23 @@ pub(crate) fn show(
     Handoff::default().welcome(root, state, locale)
 }
 
+pub(crate) fn enter_workspace(root: &Path, locale: Locale) -> io::Result<bool> {
+    #[cfg(any(unix, windows))]
+    let _interrupt = crate::terminal::interrupt::Guard::install();
+    let copy = copy_for_locale(locale);
+    // Dropping the handoff restores the terminal before Neovim starts.
+    run(&WelcomeContent::new(copy, root, None), Handoff::default())
+        .map(|handoff| handoff.is_some())
+        .map_err(|error| io::Error::new(error.kind(), format!("{}: {error}", copy.failed)))
+}
+
 pub(crate) fn show_line(
     root: &Path,
     state: ProjectState,
     locale: Locale,
 ) -> io::Result<Option<Handoff>> {
     let copy = copy_for_locale(locale);
-    run_plain(&WelcomeContent::new(copy, root, state), None)
+    run_plain(&WelcomeContent::new(copy, root, Some(state)), None)
         .map_err(|error| io::Error::new(error.kind(), format!("{}: {error}", copy.failed)))
 }
 
@@ -206,21 +219,22 @@ fn run_plain(content: &WelcomeContent, dot_aspect: Option<f64>) -> io::Result<Op
     }
 }
 
-#[cfg(not(unix))]
+#[cfg(not(any(unix, windows)))]
 fn run(content: &WelcomeContent, _: Handoff) -> io::Result<Option<Handoff>> {
     run_plain(content, Some(1.0))
 }
 
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 use unix::run;
 
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 mod unix {
     use super::*;
     use crate::terminal::{interrupt, menu};
+    #[cfg(unix)]
+    use std::os::fd::{AsRawFd, RawFd};
     use std::{
         io::IsTerminal,
-        os::fd::{AsRawFd, RawFd},
         time::{Duration, Instant},
     };
 
@@ -268,22 +282,21 @@ mod unix {
         content: &WelcomeContent,
         mut handoff: Handoff,
     ) -> io::Result<Option<Handoff>> {
-        let input = io::stdin();
-        let output = io::stderr();
+        let output = menu::output();
         let term = std::env::var("TERM").unwrap_or_default();
-        if !output.is_terminal() || term.is_empty() || term.eq_ignore_ascii_case("dumb") {
+        if !menu::supported() {
             drop(handoff);
             return run_plain(content, None);
         }
-        let Ok(keys) = WelcomeKeys::open(input.as_raw_fd()) else {
+        let Ok(keys) = WelcomeKeys::open() else {
             drop(handoff);
             return run_plain(content, None);
         };
-        let fd = output.as_raw_fd();
 
         let palette = layout::color_enabled(true).then(|| {
             let colorterm = std::env::var("COLORTERM").unwrap_or_default();
-            let extended = term.contains("256color")
+            let extended = cfg!(windows)
+                || term.contains("256color")
                 || term.ends_with("-direct")
                 || matches!(term.as_str(), "xterm-ghostty" | "xterm-kitty")
                 || matches!(
@@ -302,7 +315,7 @@ mod unix {
             let now = Instant::now();
             if now >= next_frame {
                 let mut output = output.lock();
-                let size = window_size(fd).unwrap_or(TerminalSize::FALLBACK);
+                let size = window_size().unwrap_or(TerminalSize::FALLBACK);
                 let resized = last_size != Some(size);
                 if resized {
                     output.write_all(BEGIN_UPDATE.as_bytes())?;
@@ -431,9 +444,12 @@ mod unix {
 
     pub(super) fn present(mut screen: menu::Screen, page: &str) -> io::Result<()> {
         let stdout = io::stdout();
-        let stderr = io::stderr();
         let mut output = stdout.lock();
-        if stdout.is_terminal() && same_device(stdout.as_raw_fd(), stderr.as_raw_fd()) {
+        #[cfg(unix)]
+        let unified = stdout.is_terminal() && same_device(stdout.as_raw_fd(), io::stderr().as_raw_fd());
+        #[cfg(windows)]
+        let unified = stdout.is_terminal();
+        if unified {
             // Keep the last welcome frame visible until the menu is complete.
             let restore = menu::RESTORE_SCREEN;
             let batch = format!("{BEGIN_UPDATE}{restore}{page}{END_UPDATE}");
@@ -448,6 +464,7 @@ mod unix {
         Ok(())
     }
 
+    #[cfg(unix)]
     fn same_device(left: RawFd, right: RawFd) -> bool {
         let device = |fd| {
             let mut info = std::mem::MaybeUninit::<libc::stat>::uninit();
@@ -458,13 +475,16 @@ mod unix {
         matches!((device(left), device(right)), (Some(left), Some(right)) if left == right)
     }
 
+    #[cfg(unix)]
     struct WelcomeKeys {
         fd: RawFd,
         original: libc::termios,
     }
 
+    #[cfg(unix)]
     impl WelcomeKeys {
-        fn open(fd: RawFd) -> io::Result<Self> {
+        fn open() -> io::Result<Self> {
+            let fd = io::stdin().as_raw_fd();
             let mut original = std::mem::MaybeUninit::uninit();
             // SAFETY: tcgetattr initializes the supplied termios on success.
             if unsafe { libc::tcgetattr(fd, original.as_mut_ptr()) } != 0 {
@@ -517,6 +537,7 @@ mod unix {
         }
     }
 
+    #[cfg(unix)]
     impl Drop for WelcomeKeys {
         fn drop(&mut self) {
             // SAFETY: restore the saved attributes on the same input terminal.
@@ -528,11 +549,54 @@ mod unix {
         }
     }
 
+    #[cfg(unix)]
     fn retry_on_interrupt(error: io::Error) -> io::Result<Option<bool>> {
         if error.kind() == io::ErrorKind::Interrupted {
             Ok(interrupt::take().then_some(false))
         } else {
             Err(error)
+        }
+    }
+
+    #[cfg(windows)]
+    struct WelcomeKeys;
+
+    #[cfg(windows)]
+    impl WelcomeKeys {
+        fn open() -> io::Result<Self> {
+            crossterm::terminal::enable_raw_mode()?;
+            Ok(Self)
+        }
+
+        fn wait(&self, timeout: Duration) -> io::Result<Option<bool>> {
+            use crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers};
+            if interrupt::take() {
+                return Ok(Some(false));
+            }
+            if !event::poll(timeout)? {
+                return Ok(None);
+            }
+            match event::read()? {
+                Event::Key(key) if key.kind != KeyEventKind::Release => match key.code {
+                    KeyCode::Char('c' | 'C') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                        Ok(Some(false))
+                    }
+                    KeyCode::Char('d' | 'D') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                        Ok(Some(false))
+                    }
+                    KeyCode::Char('q' | 'Q') | KeyCode::Esc => Ok(Some(false)),
+                    KeyCode::Enter => Ok(Some(true)),
+                    _ => Ok(None),
+                },
+                _ => Ok(None),
+            }
+        }
+    }
+
+    #[cfg(windows)]
+    impl Drop for WelcomeKeys {
+        fn drop(&mut self) {
+            let _ = crossterm::terminal::disable_raw_mode();
         }
     }
 
@@ -551,7 +615,9 @@ mod unix {
         };
     }
 
-    fn window_size(fd: RawFd) -> Option<TerminalSize> {
+    #[cfg(unix)]
+    fn window_size() -> Option<TerminalSize> {
+        let fd = io::stderr().as_raw_fd();
         let mut size = libc::winsize {
             ws_row: 0,
             ws_col: 0,
@@ -575,6 +641,16 @@ mod unix {
             } else {
                 1.0
             },
+        })
+    }
+
+    #[cfg(windows)]
+    fn window_size() -> Option<TerminalSize> {
+        let (cols, rows) = crossterm::terminal::size().ok()?;
+        (cols > 0 && rows > 0).then_some(TerminalSize {
+            cols: usize::from(cols),
+            rows: usize::from(rows),
+            dot_aspect: 1.0,
         })
     }
 }
@@ -610,7 +686,7 @@ mod tests {
     fn keeps_project_status_visible_and_sanitizes_the_directory_label() {
         let copy = copy_for_locale(Locale::Simplified);
         let root = Path::new("/tmp/demo-model-with-a-long-name\n\x1b[31m");
-        let welcome = WelcomeContent::new(copy, root, ProjectState::Configured);
+        let welcome = WelcomeContent::new(copy, root, Some(ProjectState::Configured));
         let label = welcome.project_line(24);
         assert!(label.ends_with(" · 继续项目"));
         assert!(!label.contains('\x1b') && !label.contains('\n'));
