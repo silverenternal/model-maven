@@ -19,6 +19,8 @@ pub(crate) enum Operation {
     },
     Stop {
         run: String,
+        #[serde(default)]
+        force: bool,
     },
     Resume {
         run: String,
@@ -39,6 +41,47 @@ pub(crate) enum Operation {
         data: String,
         split: String,
         samples: u64,
+        #[serde(default)]
+        preview_samples: Option<u64>,
+    },
+    Migrate {
+        from_run: String,
+        plan: Value,
+        settings: NewRun,
+        revision: String,
+    },
+    SchedulerPreview {
+        library: String,
+        scheduler: String,
+        steps: u32,
+        lr: f64,
+        #[serde(default)]
+        params: serde_json::Map<String, Value>,
+    },
+    Rename {
+        run: String,
+        name: String,
+    },
+    Keep {
+        run: String,
+        kept: bool,
+    },
+    Storage {
+        run: Option<String>,
+    },
+    CleanPlan {
+        run: Option<String>,
+        #[serde(default)]
+        include_logs: bool,
+        #[serde(default)]
+        include_progress: bool,
+        #[serde(default)]
+        include_checkpoints: bool,
+    },
+    CleanApply {
+        plan: String,
+        #[serde(default)]
+        release_checkpoints: bool,
     },
     Export {
         run: String,
@@ -96,7 +139,7 @@ impl Workspace {
         let steps = step_limit(run.steps)?;
         let interval = step_limit(run.checkpoint_every)?;
         let id = run_id(&run.request_id)?;
-        if !cfg!(target_os = "linux") {
+        if !cfg!(any(target_os = "linux", windows)) {
             return Ok(Report::error(
                 "workspace_training",
                 "TRAINING_BACKGROUND_UNAVAILABLE",
@@ -202,6 +245,70 @@ impl Workspace {
         self.execute("train", &args)
     }
 
+    fn migrate_saved(
+        &self,
+        from_run: &str,
+        migration_plan: &Value,
+        run: &NewRun,
+        confirm: &str,
+    ) -> io::Result<Report> {
+        if !migration_plan.is_object() {
+            return Err(invalid("Provide a JSON weight migration plan object"));
+        }
+        let prepared = self.train_saved(run, None)?;
+        if !prepared.success() {
+            return Ok(prepared);
+        }
+        if prepared.data["plan_revision"].as_str() != Some(confirm) {
+            return Ok(Report::error(
+                "workspace_training",
+                "WORKSPACE_RUN_CONFLICT",
+                "The approved training plan is out of date.",
+                "Review the latest training inputs.",
+            ));
+        }
+        let steps = step_limit(run.steps)?;
+        let interval = step_limit(run.checkpoint_every)?;
+        let id = run_id(&run.request_id)?;
+        let source_run = run_id(from_run)?;
+        let config_id = prepared.data["plan"]["config_revision"]
+            .as_str()
+            .ok_or_else(|| invalid("Missing project config revision"))?
+            .to_owned();
+        let (plan_file, _) = scratch(migration_plan)?;
+        let plan_path = plan_file
+            .path()
+            .to_str()
+            .ok_or_else(|| invalid("Unsupported temporary path"))?;
+        let mut args = vec![
+            "--training-recipe",
+            GRAPH_FILE,
+            "--migrate-from",
+            source_run,
+            "--migration-plan",
+            plan_path,
+            "--steps",
+            &steps,
+            "--checkpoint-every",
+            &interval,
+            "--detach",
+            "--request-id",
+            id,
+            "--if-config-revision",
+            &config_id,
+        ];
+        if let Some(name) = run.name.as_deref().filter(|name| !name.is_empty()) {
+            args.extend(["--name", name]);
+        }
+        if run.supervision {
+            args.push("--apply-supervision");
+        }
+        let storage = self.storage(true)?.expect("workspace storage initialized");
+        let (_, graph) = self.saved()?;
+        Self::remember_run_graph(&storage, id, &graph)?;
+        self.execute("train", &args)
+    }
+
     pub(super) fn training(&self, operation: Operation) -> io::Result<Report> {
         match operation {
             Operation::Prepare { settings } => self.train_saved(&settings, None),
@@ -210,7 +317,14 @@ impl Workspace {
             Operation::Poll { run } => {
                 self.execute("runs", &["attach", run_id(&run)?, "--follow=false"])
             }
-            Operation::Stop { run } => self.execute("runs", &["stop", run_id(&run)?]),
+            Operation::Stop { run, force } => {
+                let id = run_id(&run)?;
+                if force {
+                    self.execute("runs", &["stop", id, "--force"])
+                } else {
+                    self.execute("runs", &["stop", id])
+                }
+            }
             Operation::Compare { left, right } => {
                 self.execute("runs", &["compare", run_id(&left)?, run_id(&right)?])
             }
@@ -245,27 +359,31 @@ impl Workspace {
                 data,
                 split,
                 samples,
+                preview_samples,
             } => {
                 if split.chars().any(char::is_control) || samples == 0 || samples > 1_000_000 {
                     return Err(invalid("Select an evaluation split and sample budget"));
                 }
-                let mut result = self.execute(
-                    "evaluate",
-                    &[
-                        "--run",
-                        run_id(&run)?,
-                        "--if-checkpoint-sha256",
-                        verified_digest(&checkpoint)?,
-                        "--evaluator",
-                        &evaluator,
-                        "--data",
-                        &data,
-                        "--split",
-                        &split,
-                        "--samples",
-                        &samples.to_string(),
-                    ],
-                )?;
+                let samples_str = samples.to_string();
+                let preview_str = preview_samples.map(|n| n.clamp(1, 32).to_string());
+                let mut eval_args = vec![
+                    "--run",
+                    run_id(&run)?,
+                    "--if-checkpoint-sha256",
+                    verified_digest(&checkpoint)?,
+                    "--evaluator",
+                    &evaluator,
+                    "--data",
+                    &data,
+                    "--split",
+                    &split,
+                    "--samples",
+                    &samples_str,
+                ];
+                if let Some(ref preview_n) = preview_str {
+                    eval_args.extend(["--preview-samples", preview_n.as_str()]);
+                }
+                let mut result = self.execute("evaluate", &eval_args)?;
                 if result.success()
                     && let Some(id) = result.data["evaluation_run_id"]
                         .as_str()
@@ -276,8 +394,97 @@ impl Workspace {
                     let evaluation = &detail.data["report"]["data"]["evaluation"];
                     result.data["metrics"] = evaluation["metrics"].clone();
                     result.data["sample_count"] = evaluation["samples_evaluated"].clone();
+                    if !evaluation["predictions_preview"].is_null() {
+                        result.data["predictions_preview"] =
+                            evaluation["predictions_preview"].clone();
+                    }
                 }
                 Ok(result)
+            }
+            Operation::Migrate {
+                from_run,
+                plan,
+                settings,
+                revision,
+            } => self.migrate_saved(&from_run, &plan, &settings, &revision),
+            Operation::SchedulerPreview {
+                library,
+                scheduler,
+                steps,
+                lr,
+                params,
+            } => {
+                if !(1..=10_000).contains(&steps) || !lr.is_finite() || lr <= 0.0 {
+                    return Err(invalid("Choose 1..10000 preview steps and a positive learning rate"));
+                }
+                let spec = json!({
+                    "scheduler": scheduler,
+                    "steps": steps,
+                    "lr": lr,
+                    "params": params,
+                });
+                let spec_str = serde_json::to_string(&spec).map_err(invalid)?;
+                self.execute(
+                    "env",
+                    &[
+                        "probe",
+                        "--library",
+                        &library,
+                        "--scheduler-preview",
+                        &spec_str,
+                    ],
+                )
+            }
+            Operation::Rename { run, name } => {
+                let clean = name.trim();
+                if clean.is_empty() || clean.len() > 120 || clean.chars().any(char::is_control) {
+                    return Err(invalid("Provide a run name up to 120 characters"));
+                }
+                self.execute("runs", &["rename", run_id(&run)?, clean])
+            }
+            Operation::Keep { run, kept } => {
+                let sub = if kept { "keep" } else { "unkeep" };
+                self.execute("runs", &[sub, run_id(&run)?])
+            }
+            Operation::Storage { run } => match run {
+                Some(id) => self.execute("runs", &["storage", run_id(&id)?]),
+                None => self.execute("runs", &["storage"]),
+            },
+            Operation::CleanPlan {
+                run,
+                include_logs,
+                include_progress,
+                include_checkpoints,
+            } => {
+                let mut args = vec!["clean", "--dry-run"];
+                let validated;
+                if let Some(ref id) = run {
+                    validated = run_id(id)?.to_owned();
+                    args.extend(["--run", validated.as_str()]);
+                }
+                if include_logs {
+                    args.push("--include-logs");
+                }
+                if include_progress {
+                    args.push("--include-progress");
+                }
+                if include_checkpoints && run.is_some() {
+                    args.push("--include-checkpoints");
+                }
+                self.execute("runs", &args)
+            }
+            Operation::CleanApply {
+                plan,
+                release_checkpoints,
+            } => {
+                if plan.trim().is_empty() || plan.chars().any(char::is_control) {
+                    return Err(invalid("Provide a reviewed clean plan revision"));
+                }
+                let mut args = vec!["clean", "--apply", plan.trim()];
+                if release_checkpoints {
+                    args.push("--release-checkpoints");
+                }
+                self.execute("runs", &args)
             }
             Operation::Export {
                 run,

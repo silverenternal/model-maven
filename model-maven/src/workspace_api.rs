@@ -20,6 +20,7 @@ mod variants;
 mod library;
 mod history;
 mod import_model;
+mod toolbox;
 
 pub(crate) const GRAPH_FILE: &str = "model-graph.json";
 const GRAPH_LIMIT: usize = 128 * 1024;
@@ -281,6 +282,14 @@ pub(crate) enum Request {
         evidence: String,
         declaration: Value,
     },
+    CliToolbox {
+        operation: toolbox::Operation,
+    },
+    SetupPlayground {
+        #[serde(default)]
+        load_starter_graph: bool,
+        base: Option<String>,
+    },
 }
 
 #[derive(Deserialize, Serialize)]
@@ -460,6 +469,11 @@ impl Workspace {
             if let Ok(value) = std::env::var(name) {
                 environment.insert(name.into(), json!(value));
             }
+        }
+        if !environment.contains_key("MODEL_MAVEN_NEWERA_CONFIG")
+            && let Some(path) = self.knowledge_path()
+        {
+            environment.insert("MODEL_MAVEN_NEWERA_CONFIG".into(), json!(path));
         }
         json!({"command":self.executable,"args":args,"env":environment})
     }
@@ -982,6 +996,11 @@ impl Workspace {
                 evidence,
                 declaration,
             } => self.cite_contract(&id, &job, &evidence, declaration),
+            Request::CliToolbox { operation } => self.cli_toolbox(operation),
+            Request::SetupPlayground {
+                load_starter_graph,
+                base,
+            } => self.setup_playground(load_starter_graph, base.as_deref()),
             Request::CodexConnection => Ok(Report::ok("codex_connection", self.agent_connection(None, &[]))),
             Request::Snapshot | Request::Generate { .. } | Request::PreviewEdit { .. } => {
                 let (revision, graph) = self.saved()?;

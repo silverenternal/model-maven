@@ -162,6 +162,12 @@ const en = {
   draftChecking: "Prepare the draft and capture a batch before delivering protected outputs.", noData: "Set a batch factory to preview real data.",
   editSource: "Project source", openFile: "Open Python file", saveFile: "Save source",
   additionalParameters: "Additional JSON parameters", addPort: "Add port", portList: "Comma-separated names", rename: "Rename",
+  demoPlayground: "Demo playground", setupPlayground: "Generate demo sandbox", playgroundIntro: "Generate sample CSV data (playground/tabular_demo.csv), a PyTorch module ready for forward-observation import (playground.legacy_mlp), and pre-indexed local RAG specifications.", playgroundLoadGraph: "Also load the operator-first starter network into the draft canvas",
+  cliToolbox: "CLI toolbox", toolboxEnv: "Doctor & Env", toolboxConfig: "Config history", toolboxComponents: "Components", toolboxAssembly: "Assembly & bundle",
+  runDoctor: "Run doctor", syncLocalRag: "Sync local RAG", envLifecycle: "Lock, venv & wheelhouse", refreshLock: "Refresh lockfile", scaffoldComponent: "Scaffold extension", exportRecipeBundle: "Export project bundle",
+  augmentPipeline: "Data augmentation pipeline", noAugmentSteps: "No augmentation steps declared for this split.", addAugmentStep: "Add augmentation step", augmentKind: "Transform", augmentScale: "Crop scale",
+  supervisionCenter: "Semantic marks & supervision", supervisionHint: "Bind human semantic roles to model ports and preview observe/require/penalty rules.", semanticMarks: "Semantic marks", supervisionRules: "Supervision rules", addSemanticMark: "Add semantic mark", addSupervisionRule: "Add supervision rule", supervisePreview: "Preview supervision", modulePath: "Module path", portPath: "Port path", semanticRole: "Semantic role", semanticMeaning: "Meaning", ruleKind: "Rule kind", ruleMode: "Mode",
+  schedulerPreview: "LR scheduler curve preview", previewCurve: "Simulate LR curve", keepRun: "Keep run", unkeepRun: "Remove keep mark", forceStopRun: "Force stop", runStorage: "Disk usage", cleanRuns: "Clean finished artifacts", previewClean: "Preview clean plan", applyClean: "Apply clean plan", migrateWeights: "Migrate weights (--migrate-from)", migrationPlanJson: "State migration plan JSON", previewSamples: "Preview samples", undoDelivery: "Undo last delivery",
 };
 
 const zh = {
@@ -324,6 +330,12 @@ const zh = {
   draftChecking: "交付受保护输出前请完成草稿并捕获批次。", noData: "请先设置批次工厂。",
   editSource: "项目源码", openFile: "打开 Python 文件", saveFile: "保存源码",
   additionalParameters: "其他 JSON 参数", addPort: "添加端口", portList: "使用逗号分隔名称", rename: "重命名",
+  demoPlayground: "一键体验沙盒", setupPlayground: "生成体验沙盒与语料", playgroundIntro: "在当前项目生成示例表格数据（playground/tabular_demo.csv）、待前向导入的 PyTorch 模型（playground.legacy_mlp）与预索引本地 RAG 规范语料。", playgroundLoadGraph: "同时将「从算子开始」的示例分类图载入当前草稿画布",
+  cliToolbox: "CLI 工程工具箱", toolboxEnv: "体检与环境", toolboxConfig: "配置历史", toolboxComponents: "扩展组件", toolboxAssembly: "装配与打包",
+  runDoctor: "运行 Doctor 体检", syncLocalRag: "同步本地 RAG 语料", envLifecycle: "依赖锁、虚拟环境与离线包", refreshLock: "刷新依赖锁", scaffoldComponent: "生成扩展组件骨架", exportRecipeBundle: "导出可迁移工程包",
+  augmentPipeline: "有序数据增强流水线", noAugmentSteps: "当前切分尚未配置增强步骤。", addAugmentStep: "添加增强步骤", augmentKind: "变换类型", augmentScale: "裁剪比例",
+  supervisionCenter: "语义标记与监督规则", supervisionHint: "为模型端口绑定人工语义角色，并配置或预览 observe / require / penalty 监督规则。", semanticMarks: "人工语义标记", supervisionRules: "监督约束规则", addSemanticMark: "新增语义标记", addSupervisionRule: "新增监督规则", supervisePreview: "只读预览监督结果", modulePath: "模块路径", portPath: "端口路径", semanticRole: "语义角色", semanticMeaning: "语义说明", ruleKind: "规则类型", ruleMode: "执行模式",
+  schedulerPreview: "学习率调度器曲线预演", previewCurve: "模拟 LR 曲线", keepRun: "标记保留", unkeepRun: "取消保留", forceStopRun: "强制中断", runStorage: "磁盘占用", cleanRuns: "清理已结束运行产物", previewClean: "预览清理计划", applyClean: "执行清理计划", migrateWeights: "跨结构迁移权重 (--migrate-from)", migrationPlanJson: "权重状态迁移计划 JSON", previewSamples: "预测样本预览数", undoDelivery: "撤销最近一次正式交付",
 };
 
 const tw = {
@@ -482,6 +494,12 @@ const tw = {
   draftChecking: "交付受保護輸出前，請先完成草稿並擷取批次。", noData: "請先設定批次工廠。",
   editSource: "專案原始碼", openFile: "開啟 Python 檔案", saveFile: "儲存原始碼",
   additionalParameters: "其他 JSON 參數", addPort: "新增連接埠", portList: "用逗號分隔名稱", rename: "重新命名",
+  demoPlayground: "一鍵體驗沙盒", setupPlayground: "產生體驗沙盒與語料", playgroundIntro: "在目前專案產生範例表格資料（playground/tabular_demo.csv）、待前向匯入的 PyTorch 模型（playground.legacy_mlp）與預索引本機 RAG 規範語料。", playgroundLoadGraph: "同時將「從算子開始」的範例分類圖載入目前草稿畫布",
+  cliToolbox: "CLI 工程工具箱", toolboxEnv: "體檢與環境", toolboxConfig: "設定歷史", toolboxComponents: "擴充元件", toolboxAssembly: "裝配與封裝",
+  runDoctor: "執行 Doctor 體檢", syncLocalRag: "同步本機 RAG 語料", envLifecycle: "相依鎖、虛擬環境與離線套件", refreshLock: "重新整理相依鎖", scaffoldComponent: "產生擴充元件骨架", exportRecipeBundle: "匯出可遷移專案包",
+  augmentPipeline: "有序資料增強流水線", noAugmentSteps: "目前切分尚未設定增強步驟。", addAugmentStep: "新增增強步驟", augmentKind: "轉換類型", augmentScale: "裁切比例",
+  supervisionCenter: "語義標記與監督規則", supervisionHint: "為模型連接埠綁定人工語義角色，並設定或預覽 observe / require / penalty 監督規則。", semanticMarks: "人工語義標記", supervisionRules: "監督約束規則", addSemanticMark: "新增語義標記", addSupervisionRule: "新增監督規則", supervisePreview: "唯讀預覽監督結果", modulePath: "模組路徑", portPath: "連接埠路徑", semanticRole: "語義角色", semanticMeaning: "語義說明", ruleKind: "規則類型", ruleMode: "執行模式",
+  schedulerPreview: "學習率排程器曲線預演", previewCurve: "模擬 LR 曲線", keepRun: "標記保留", unkeepRun: "取消保留", forceStopRun: "強制中斷", runStorage: "磁碟佔用", cleanRuns: "清理已結束執行產物", previewClean: "預覽清理計畫", applyClean: "執行清理計畫", migrateWeights: "跨結構遷移權重 (--migrate-from)", migrationPlanJson: "權重狀態遷移計畫 JSON", previewSamples: "預測樣本預覽數", undoDelivery: "復原最近一次正式交付",
 };
 
 export function locale(selection) {

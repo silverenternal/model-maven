@@ -13,6 +13,7 @@ import { ExperimentPanel } from "./experiments";
 import { VariantPanel } from "./variants";
 import { SubgraphLibrary } from "./subgraph-library";
 import { EnvironmentPanel } from "./environment";
+import { AugmentSection, CliToolboxDialog, PlaygroundDialog, SupervisionSection } from "./cli-toolbox";
 import { bootstrap, workspace } from "./api";
 import { FactoryChoice, TypedParameters, factoryParameters, readFactoryParameters } from "./runtime-choice";
 import { reconcileEdit } from "./edit-conflict";
@@ -483,6 +484,7 @@ function DataPanel({ graph, edit, observed, fields, preview, capture, catalog, s
         {issue.node}.{issue.port} · {issue.issue} ({issue.name})
       </button></li>)}</ul>}
     <RunSummary result={observed} t={t} />
+    <AugmentSection request={request} t={t} />
   </section><section className="stage-card">
     <h2>{t("trainingSettings")}</h2>
     <div className="command-row">
@@ -611,6 +613,7 @@ function App() {
   const [schedulers, setSchedulers] = useState([]);
   const [operatorQuery, setOperatorQuery] = useState("");
   const [delivery, setDelivery] = useState(null);
+  const [undoReview, setUndoReview] = useState(null);
   const [recentRun, setRecentRun] = useState(null);
   const [filename, setFilename] = useState("model_graph.py");
   const sequence = useRef(null);
@@ -1115,6 +1118,8 @@ function App() {
       const connection = await workspace({ action: "codex_connection" });
       setDialog({ type: "connectCodex", connection });
     }) },
+    { id: "playground", label: t("demoPlayground"), perform: () => setDialog({ type: "playground" }), group: "project" },
+    { id: "toolbox", label: t("cliToolbox"), perform: () => setDialog({ type: "toolbox" }), group: "project" },
     { id: "import", label: t("importModel"), perform: () => setDialog({ type: "import" }), group: "project" },
     { id: "history", label: t("modelHistory"), perform: () => setDialog({ type: "history" }), group: "edit" },
     { id: "variants", label: t("variants"), perform: () => setDialog({ type: "variants", node: selection.node }), group: "edit" },
@@ -1245,6 +1250,7 @@ function App() {
                   <button className="primary" onClick={() => setDialog({ type: "block", choice: { kind: "input" } })}>{t("start")}</button>
                   <button onClick={() => pickOperator(null)}>{t("addOperator")}</button>
                   <div className="project-links">
+                    <button className="text-button" onClick={() => setDialog({ type: "playground" })}>{t("demoPlayground")}</button>
                     <button className="text-button" onClick={() => setDialog({ type: "project" })}>{t("openProject")}</button>
                     <button className="text-button" onClick={() => setDialog({ type: "import" })}>{t("importModel")}</button>
                   </div>
@@ -1281,7 +1287,7 @@ function App() {
             <button onClick={() => verify(true)} disabled={!capture || !graph.training || !!pending}>{t("trial")}</button>
           </div>
           {!graph.data && <p>{t("noData")}</p>}
-        </section><ExperimentPanel investigate={(row, intent) => handOff(row.check.definitions?.length === 1 ? graph.nodes.find(n => n.definition === row.check.definitions[0])?.id : null, intent, true, row.id)} state={state} graph={graph} capture={capture} initialKind={experimentKind} recommendedResult={recommendedResult} request={run} t={t} /></div></StageView>}
+        </section><ExperimentPanel investigate={(row, intent) => handOff(row.check.definitions?.length === 1 ? graph.nodes.find(n => n.definition === row.check.definitions[0])?.id : null, intent, true, row.id)} state={state} graph={graph} capture={capture} initialKind={experimentKind} recommendedResult={recommendedResult} request={run} t={t} /><SupervisionSection request={run} t={t} /></div></StageView>}
         {(stage === "runs" || stageDrawer === "runs") && <StageView docked={stageDrawer === "runs"} title={t("runs")} full={() => showStage("runs")} close={() => setStageDrawer(null)} t={t}><RunsPanel state={state} request={run} notify={failure} openActions={openMenu} capture={capture} t={t} /></StageView>}
         {(stage === "delivery" || stageDrawer === "delivery") && <StageView docked={stageDrawer === "delivery"} title={t("delivery")} full={() => showStage("delivery")} close={() => setStageDrawer(null)} t={t}><div className="stage-layout"><section className="stage-card">
           <h2>{t("delivery")}</h2>
@@ -1294,6 +1300,18 @@ function App() {
             {delivery.plan.protection_required && !capture && <p>{t("draftChecking")}</p>}
             <button className="primary" onClick={confirmDelivery} disabled={!!pending || !!(delivery.plan.protection_required && !capture)}>{t("confirmDelivery")}</button>
           </div>}
+          {state.saved_revision !== "absent" && <details className="knowledge-sources">
+            <summary>{t("undoDelivery")}</summary>
+            <div className="command-row">
+              <button type="button" onClick={() => run(t("undoDelivery"), async () => setUndoReview(await workspace({ action: "undo_delivery", confirmation: null })))}>{t("restorePreview")}</button>
+              {undoReview?.delivery_revision && <button type="button" className="danger" onClick={() => run(t("undoDelivery"), async () => {
+                await workspace({ action: "undo_delivery", confirmation: undoReview.delivery_revision });
+                setUndoReview(null);
+                accept(await workspace({ action: "snapshot" }));
+              })}>{t("undoDelivery")} ({undoReview.delivery_revision.slice(0, 8)})</button>}
+            </div>
+            {undoReview && <pre className="technical-result">{JSON.stringify(undoReview, null, 2)}</pre>}
+          </details>}
         </section></div></StageView>}
       </main>
       {showInspector && !details?.pinned && <Inspection graph={graph} selection={selection} edit={edit} showWire={edge => setDialog({ type: "wire", edge })} showOrder={reorder} handOff={handOff}
@@ -1409,6 +1427,12 @@ function App() {
         revealNode({ node });
         setDetails({ target: { node }, point: { x: innerWidth - 410, y: 100 }, base: view.revision, graph: current.current.graph });
       })} />
+    </Dialog>}
+    {dialog?.type === "toolbox" && <Dialog title={t("cliToolbox")} close={() => setDialog(null)} t={t}>
+      <CliToolboxDialog request={run} t={t} />
+    </Dialog>}
+    {dialog?.type === "playground" && <Dialog title={t("demoPlayground")} close={() => setDialog(null)} t={t}>
+      <PlaygroundDialog state={state} request={run} onAcceptView={accept} close={() => setDialog(null)} t={t} />
     </Dialog>}
     {dialog?.type === "history" && <Dialog title={t("modelHistory")} close={() => setDialog(null)} t={t}>
       <HistoryPanel state={state} capture={capture} request={run} apply={executeEdit} trust={trustRuntime} openRun={id => {

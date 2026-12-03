@@ -556,9 +556,42 @@ impl Workspace {
         }
     }
 
+    pub(crate) fn ensure_local_knowledge(&self, in_process: bool) -> Option<PathBuf> {
+        if let Some(raw) = std::env::var_os("MODEL_MAVEN_NEWERA_CONFIG") {
+            let text = raw.to_string_lossy();
+            if matches!(text.trim(), "0" | "false" | "off") {
+                return None;
+            }
+            let path = PathBuf::from(raw);
+            return path.is_absolute().then_some(path);
+        }
+        if std::env::var_os("MODEL_MAVEN_AI").as_deref() == Some(OsStr::new("0")) {
+            return None;
+        }
+        let state_dir = self.ai_path(true).ok().flatten()?;
+        let py = self.selected_python().ok().flatten();
+        crate::ai::local_newera::ensure_for_workspace(
+            &state_dir,
+            &self.root,
+            py.as_deref(),
+            in_process,
+        )
+        .ok()
+    }
+
+    pub(crate) fn sync_local_knowledge(&self) -> io::Result<Value> {
+        if std::env::var_os("MODEL_MAVEN_NEWERA_CONFIG").is_some() {
+            return Ok(json!({"mode":"external_passthrough"}));
+        }
+        let state_dir = self
+            .ai_path(true)?
+            .ok_or_else(|| invalid("Configure a local AI state directory"))?;
+        let py = self.selected_python().ok().flatten();
+        crate::ai::local_newera::sync_workspace_corpus(&state_dir, &self.root, py.as_deref())
+    }
+
     pub(super) fn knowledge_path(&self) -> Option<PathBuf> {
-        let path = std::env::var_os("MODEL_MAVEN_NEWERA_CONFIG").map(PathBuf::from)?;
-        path.is_absolute().then_some(path)
+        self.ensure_local_knowledge(false)
     }
 
     fn native(&self, args: &[&str], input: Option<&Value>) -> io::Result<Value> {

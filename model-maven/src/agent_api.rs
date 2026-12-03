@@ -690,5 +690,6 @@ pub(crate) fn launch_codex(
 
 pub(crate) fn serve(cli: &Cli, project: Option<&Path>, grant: Option<&str>) -> io::Result<()> {
     let session = Session::open(cli, project, grant)?;
+    let _ = session.workspace.ensure_local_knowledge(true);
     mcp::serve(&session, io::stdin().lock(), io::stdout().lock())
 }

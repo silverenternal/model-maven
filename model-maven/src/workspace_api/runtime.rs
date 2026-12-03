@@ -569,11 +569,9 @@ impl Workspace {
                     .ok_or_else(|| invalid("Select a declared masked-padding contract"))?;
                 let citation = &selected["evidence"]["citation"];
                 if citation.is_object() {
-                    let config = std::env::var_os("MODEL_MAVEN_NEWERA_CONFIG")
-                        .map(PathBuf::from)
-                        .ok_or_else(|| {
-                            invalid("Verify the evidence scope before replaying this contract")
-                        })?;
+                    let config = self.knowledge_path().ok_or_else(|| {
+                        invalid("Verify the evidence scope before replaying this contract")
+                    })?;
                     if let Err(reason) = crate::ai::verify_citation(&config, citation) {
                         return Ok(Report::error(
                             "workspace_experiment",
@@ -918,8 +916,8 @@ impl Workspace {
                     &authorized_capture.1.input,
                 ]);
             }
-            if let Some(path) = std::env::var_os("MODEL_MAVEN_NEWERA_CONFIG") {
-                knowledge_config = PathBuf::from(path);
+            if let Some(path) = self.knowledge_path() {
+                knowledge_config = path;
                 args.extend(["--knowledge-config", internal_path(&knowledge_config)?]);
             }
         }

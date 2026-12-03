@@ -147,12 +147,26 @@ def run_environment_process(arguments, label, timeout=1800, stream_output=False,
         "PIP_DISABLE_PIP_VERSION_CHECK": "1",
         "PYTHONDONTWRITEBYTECODE": "1",
     })
+    exec_arguments = list(arguments)
+    stdin_script = None
+    if (
+        os.name == "nt"
+        and len(exec_arguments) >= 3
+        and exec_arguments[1] == "-c"
+        and isinstance(exec_arguments[2], str)
+        and len(exec_arguments[2]) > 8000
+    ):
+        # Avoid Win32 CreateProcessW 32,767-UTF16 command-line limit (WinError 206)
+        # while preserving sys.argv[0] == "-c" and sys.argv[1:] positional args.
+        stdin_script = exec_arguments[2]
+        exec_arguments[2] = "import sys; exec(compile(sys.stdin.read(), '<string>', 'exec'))"
     try:
         if stream_output:
             process = subprocess.Popen(
-                arguments,
+                exec_arguments,
                 cwd=working_directory or Path.cwd(),
                 env=environment,
+                stdin=subprocess.PIPE if stdin_script is not None else None,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.STDOUT,
                 text=True,
@@ -160,6 +174,11 @@ def run_environment_process(arguments, label, timeout=1800, stream_output=False,
                 errors="replace",
                 bufsize=1,
             )
+            if stdin_script is not None and process.stdin is not None:
+                try:
+                    process.stdin.write(stdin_script)
+                finally:
+                    process.stdin.close()
             lines = queue.Queue()
 
             def read_output():
@@ -200,9 +219,10 @@ def run_environment_process(arguments, label, timeout=1800, stream_output=False,
             result = subprocess.CompletedProcess(arguments, process.wait(), stdout="".join(captured), stderr="")
         else:
             result = subprocess.run(
-                arguments,
+                exec_arguments,
                 cwd=working_directory or Path.cwd(),
                 env=environment,
+                input=stdin_script,
                 capture_output=True,
                 text=True,
                 encoding="utf-8",
@@ -211,6 +231,8 @@ def run_environment_process(arguments, label, timeout=1800, stream_output=False,
                 check=False,
             )
     except FileNotFoundError as error:
+        if getattr(error, "winerror", None) == 206:
+            raise UserError("ENVIRONMENT_PROCESS_FAILED", f"无法运行{label}：{error}") from error
         raise UserError("PYTHON_UNAVAILABLE", f"找不到环境工具：{arguments[0]}", "用 --python 指定可用的 Python 解释器。") from error
     except subprocess.TimeoutExpired as error:
         detail = redact_environment_output(error.stderr)

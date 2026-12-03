@@ -290,6 +290,7 @@ pub(crate) fn serve(
     }
     let root = std::env::current_dir()?;
     let workspace = Workspace::open(project.unwrap_or(&root), cli)?;
+    let _ = workspace.ensure_local_knowledge(true);
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?;

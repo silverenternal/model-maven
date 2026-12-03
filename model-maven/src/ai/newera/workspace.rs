@@ -39,7 +39,7 @@ fn valid_record(value: &str) -> bool {
         .is_some_and(valid_digest)
 }
 
-pub(super) fn relative_file(path: &Path) -> bool {
+pub(in crate::ai) fn relative_file(path: &Path) -> bool {
     path.components().next().is_some()
         && path.components().all(|part| matches!(part, Component::Normal(_)))
 }

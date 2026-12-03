@@ -17,7 +17,7 @@ pub(super) mod jobs;
 mod knowledge;
 mod task_evidence;
 pub(super) mod subscriptions;
-mod workspace;
+pub(super) mod workspace;
 pub(super) use knowledge::run as manage_knowledge;
 pub(super) use task_evidence::retrieve as retrieve_task_evidence;
 

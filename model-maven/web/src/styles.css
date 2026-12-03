@@ -596,3 +596,5 @@ progress { width: 100%; accent-color: var(--accent); }
   .starter-network .starter-part { gap: 9px; }
   .workflow-bar nav button { min-height: 36px; padding-inline: 12px; }
 }
+.toolbox-tabs { border-bottom: 1px solid var(--border); padding-bottom: 10px; margin-bottom: 8px; flex-wrap: wrap; }
+.toolbox-tabs button[aria-pressed="true"] { background: var(--ink); color: var(--surface); }

@@ -371,6 +371,15 @@ fn main() -> ExitCode {
     #[cfg(any(unix, windows))]
     let _early_interrupt = PythonBackend::prepare_interrupt_handling();
     let raw_args = std::env::args_os().collect::<Vec<_>>();
+    if raw_args.get(1).is_some_and(|arg| arg == "ai-local-newera-serve") {
+        let [dir, workspace_root] = &raw_args[2..] else {
+            return ExitCode::from(2);
+        };
+        return match ai::local_newera::serve_daemon(Path::new(dir), Path::new(workspace_root)) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(_) => ExitCode::FAILURE,
+        };
+    }
     if raw_args.get(1).is_some_and(|arg|arg=="ai-newera-job") {
         let [directory,config,id]=&raw_args[2..] else {return ExitCode::from(2)};
         let Some(id)=id.to_str() else {return ExitCode::from(2)};
@@ -923,8 +932,8 @@ fn main() -> ExitCode {
             .into_iter()
             .map(|name| (name, true))
             .collect::<std::collections::BTreeMap<_, _>>();
-            capabilities.insert("training.generic_loop_detached_cli_v1", cfg!(target_os = "linux"));
-            capabilities.insert("training.detached_cli_v1", cfg!(target_os = "linux"));
+            capabilities.insert("training.generic_loop_detached_cli_v1", cfg!(any(target_os = "linux", windows)));
+            capabilities.insert("training.detached_cli_v1", cfg!(any(target_os = "linux", windows)));
             capabilities.insert("supervision.conditional_variant_mark_v1", true);
             capabilities.insert("supervision.conditional_variant_retag_v1", true);
             capabilities.insert("supervision.conditional_variant_preview_v1", true);

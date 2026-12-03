@@ -4,10 +4,15 @@ mod decisions;
 mod execution;
 mod experience;
 pub(crate) mod experiment;
+pub(crate) mod local_newera;
 mod newera;
 pub(crate) mod project;
 mod project_tools;
 mod task;
+
+pub(super) fn newera_relative_ok(path: &Path) -> bool {
+    newera::workspace::relative_file(path)
+}
 
 pub fn task_journal(directory: &Path, write: bool) -> Value {
     task::journal(directory, write)
