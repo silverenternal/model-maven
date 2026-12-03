@@ -1492,6 +1492,7 @@
           "runtime.project_paths_config_v1",
           "runtime.torch_layer_catalog_v1 (explicit Layer discovery)",
           "runtime.operator_catalog_v1 (explicit module candidate discovery; compatibility unknown)",
+          "runtime.optimizer_catalog_v1 (explicit optimizer discovery for managed steps)",
           "runtime.device_inventory_v1 (device query)"
         ],
         "mode": "selection_or_explicit_runtime_inspection_or_guarded_config_write",
@@ -1849,6 +1850,7 @@
       "edit.source_factory_device_v1",
       "runtime.torch_layer_catalog_v1",
       "runtime.operator_catalog_v1",
+      "runtime.optimizer_catalog_v1",
       "edit.variant_device_policy_v1",
       "edit.variant_layer_rng_v1",
       "edit.variant_base_rng_v1",

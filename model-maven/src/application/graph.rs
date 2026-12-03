@@ -4,6 +4,18 @@ use serde::Deserialize;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fmt::Write as _;
 
+#[path = "graph_contracts.rs"]
+mod contracts;
+#[path = "graph_impact.rs"]
+mod impact;
+
+pub(super) use impact::analyze as analyze_impact;
+
+pub(crate) fn validate_canvas_contract(value: Value) -> bool {
+    serde_json::from_value::<contracts::Contract>(value)
+        .is_ok_and(|contract| contracts::valid_set(&[contract]))
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Graph {
@@ -19,11 +31,19 @@ struct Graph {
     #[serde(default)]
     training: Option<GraphTraining>,
     #[serde(default)]
+    runtime_python: Option<String>,
+    #[serde(default)]
     supervision: Option<Value>,
+    #[serde(default)]
+    contracts: Vec<contracts::Contract>,
+    #[serde(default)]
+    transfer_evidence: Vec<Value>,
     #[serde(default)]
     legacy_import: Option<LegacyImport>,
     #[serde(default)]
     groups: Vec<GraphGroup>,
+    #[serde(default)]
+    positional_inputs: Vec<String>,
     nodes: Vec<Node>,
     edges: Vec<Edge>,
 }
@@ -46,6 +66,10 @@ impl LegacyImport {
 #[serde(deny_unknown_fields)]
 struct GraphTraining {
     #[serde(default)]
+    scheduler: Option<GraphScheduler>,
+    #[serde(default)]
+    parameter_groups: Vec<ParameterGroup>,
+    #[serde(default)]
     trial_steps: Option<u32>,
     #[serde(default)]
     optimizer: Option<GraphOptimizer>,
@@ -55,6 +79,44 @@ struct GraphTraining {
     step: Option<String>,
     #[serde(default)]
     step_params: Map<String, Value>,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ParameterGroup {
+    name: String,
+    nodes: Vec<String>,
+    #[serde(default)]
+    freeze: bool,
+    #[serde(default)]
+    lr: Option<f64>,
+}
+#[derive(serde::Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct GraphScheduler {
+    factory: String,
+    #[serde(default, skip_serializing_if = "Map::is_empty")]
+    params: Map<String, Value>,
+    event: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    metric: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    validation_split: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    every: Option<u32>,
+}
+impl GraphScheduler {
+    fn valid(&self) -> bool {
+        self.factory.len() <= 240 && python_entrypoint(&self.factory)
+            && self.params.len() <= 64 && self.params.keys().all(|k| python_identifier(k) && k != "optimizer")
+            && serde_json::to_vec(&self.params).is_ok_and(|v| v.len() <= 65536)
+            && self.every.is_none_or(|n| self.event == "validation" && (1..=1_000_000).contains(&n))
+            && self.validation_split.as_ref().is_none_or(|s| self.event == "validation" && matches!(s.as_str(), "val" | "validation"))
+            && match self.event.as_str() {
+                "update" => self.metric.is_none(),
+                "metric" | "validation" => self.metric.as_ref().is_some_and(|m| !m.is_empty() && m.len() <= 240 && !m.chars().any(char::is_control)),
+                _ => false,
+            }
+    }
 }
 #[derive(serde::Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -73,7 +135,7 @@ struct GraphGroup {
     #[serde(default)]
     nodes: Vec<String>,
 }
-#[derive(Deserialize)]
+#[derive(serde::Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct GraphData {
     factory: String,
@@ -88,6 +150,8 @@ struct GraphObjective {
     output: String,
     target: String,
     loss: String,
+    #[serde(default, skip_serializing_if = "Map::is_empty")]
+    loss_params: Map<String, Value>,
     weight: f64,
 }
 #[derive(Deserialize)]
@@ -102,9 +166,36 @@ struct Definition {
     #[serde(default)]
     children_style: Option<String>,
 }
+#[derive(serde::Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct GraphMetric {
+    kind: String,
+    target: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")] decision: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")] average: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")] threshold: Option<f64>,
+}
+impl GraphMetric {
+    fn valid(&self) -> bool {
+        let decision = self.decision.as_deref();
+        let binary = matches!(decision, Some("probabilities" | "logits"));
+        let classification = matches!(decision, Some("argmax")) && self.threshold.is_none()
+            || binary && self.threshold.is_some_and(|n| (0.0..=1.0).contains(&n));
+        identifier(&self.target) && match self.kind.as_str() {
+            "mse" | "mae" => decision.is_none() && self.average.is_none() && self.threshold.is_none(),
+            "accuracy" => classification && self.average.is_none(),
+            "f1" => classification && (matches!(self.average.as_deref(), Some("macro" | "micro" | "weighted"))
+                || binary && self.average.as_deref() == Some("binary")),
+            _ => false,
+        }
+    }
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Node {
+    #[serde(default)]
+    metrics: Vec<GraphMetric>,
     id: String,
     kind: String,
     #[serde(default)]
@@ -140,11 +231,23 @@ struct Node {
     #[serde(default)]
     output_dtypes: BTreeMap<String, String>,
     #[serde(default)]
+    data_fields: BTreeMap<String, String>,
+    #[serde(default)]
     semantics: BTreeMap<String, String>,
     #[serde(default)]
     draft_rules: BTreeMap<String, Vec<GraphDraftRule>>,
 }
-#[derive(Deserialize)]
+
+impl Node {
+    fn named_input(&self, port: &str) -> String {
+        if self.outputs.len() == 1 { self.id.clone() } else { format!("{}.{port}", self.id) }
+    }
+
+    fn data_field(&self, port: &str) -> String {
+        self.data_fields.get(port).cloned().unwrap_or_else(|| self.named_input(port))
+    }
+}
+#[derive(Deserialize, serde::Serialize)]
 #[serde(deny_unknown_fields)]
 struct GraphDraftRule {
     kind: String,
@@ -277,12 +380,19 @@ pub(super) fn plan(path: &Path, expected: &str) -> Report {
         Ok(value) => value,
         Err(error) => return fail("GRAPH_INVALID", error.to_string()),
     };
+    if !contracts::valid_set(&graph.contracts) {
+        return fail("GRAPH_CONTRACT_INVALID", "图契约包含无效引用、规则或重复 ID。");
+    }
+    if graph.transfer_evidence.len() > 8 || !graph.transfer_evidence.iter().all(crate::ai::validate_transfer_reference) {
+        return fail("GRAPH_TRANSFER_EVIDENCE_INVALID", "子图迁移来源记录无效。");
+    }
     if graph.legacy_import.as_ref().is_some_and(|snapshot| !snapshot.valid()) {
         return fail("GRAPH_LEGACY_INVALID", "旧声明快照损坏或摘要不匹配；未修改原文件。")
     }
     if graph.training.as_ref().is_some_and(|training| {
         let optimizer = training.optimizer.as_ref();
-        training.trial_steps.is_some_and(|steps| !(1..=1000).contains(&steps))
+        training.scheduler.as_ref().is_some_and(|s| !s.valid() || training.mode.as_deref().unwrap_or("managed-step") != "managed-step")
+            || training.trial_steps.is_some_and(|steps| !(1..=1000).contains(&steps))
             || training.mode.as_deref().is_some_and(|mode| !matches!(mode, "managed-step" | "manual-step" | "external-loop"))
             || (matches!(training.mode.as_deref(), Some("manual-step" | "external-loop")) && training.step.is_none())
             || (training.mode.as_deref() == Some("manual-step") && optimizer.is_some_and(|item| item.factory.is_some()))
@@ -299,8 +409,38 @@ pub(super) fn plan(path: &Path, expected: &str) -> Report {
                 || item.lr.is_some_and(|value| !value.is_finite() || value <= 0.0)
                 || item.weight_decay.is_some_and(|value| !value.is_finite() || value < 0.0))
     }) { return fail("GRAPH_TRAINING_INVALID", "试跑步数、训练步骤、参数或优化器声明无效。"); }
+    if let Some(schedule) = graph.training.as_ref().and_then(|training| training.scheduler.as_ref()) {
+        let generated_step = graph.training.as_ref().and_then(|t| t.step.as_deref()).is_none_or(|step| step == "$model:step");
+        if generated_step && schedule.event != "update" {
+            if schedule.event == "validation" && schedule.validation_split.is_none() {
+                return fail("GRAPH_SCHEDULER_VALIDATION_MISSING", "为生成训练步骤选择独立验证切分，或选择训练指标。");
+            }
+            let metric = schedule.metric.as_deref().unwrap_or_default();
+            if metric != "$loss" && !graph.nodes.iter().any(|node| {
+                node.metrics.iter().any(|declared| format!("{}/{}", node.id, declared.kind) == metric)
+            }) {
+                return fail("GRAPH_SCHEDULER_METRIC_UNKNOWN", "调度器的观测指标未在输出节点声明；请先修改调度器的触发条件或绑定该指标。");
+            }
+        }
+        if let Some(split) = schedule.validation_split.as_deref() {
+            let valid = graph.data.as_ref().is_some_and(|data| match (data.factory.as_str(), split) {
+                ("model_csv:batch", "val") => data.params.get("split").and_then(Value::as_str) == Some("train")
+                    && data.params.get("split_weights").and_then(|v| v.get("val")).and_then(Value::as_u64).is_some_and(|weight| weight > 0),
+                ("model_maven_worker.data.presets:graph_image_batch", "validation") =>
+                    data.params.get("split").and_then(Value::as_str).unwrap_or("train") == "train",
+                _ => false,
+            });
+            if !valid || !generated_step {
+                return fail("GRAPH_VALIDATION_SPLIT_INVALID", "调度器的验证批次需要绑定训练/验证切分及生成的训练步骤。");
+            }
+        }
+    }
     if graph.supervision.as_ref().is_some_and(|reference| super::scaffold::validate_supervision_value(reference).is_err()) {
         return fail("GRAPH_SUPERVISION_INVALID", "监督引用必须包含项目相对文件路径及 SHA-256。 ");
+    }
+    if graph.runtime_python.as_ref().is_some_and(|value| value.trim().is_empty()
+        || value.len() > 4096 || value.chars().any(char::is_control)) {
+        return fail("GRAPH_RUNTIME_INVALID", "解释器引用必须是有效的非空命令或路径。");
     }
     if graph.version != 1 || graph.component_storage.as_deref().is_some_and(|value| value != "named")
         || graph.nodes.len() > 512 || graph.edges.len() > 4096 || graph.definitions.len() > 512 || graph.objectives.len() > 64 || graph.groups.len() > 512 {
@@ -389,6 +529,10 @@ pub(super) fn plan(path: &Path, expected: &str) -> Report {
             || !contracts_valid(&node.output_shapes, &node.outputs)
             || !dtype_contracts_valid(&node.input_dtypes, &node.inputs)
             || !dtype_contracts_valid(&node.output_dtypes, &node.outputs)
+            || (!node.data_fields.is_empty() && node.kind != "input")
+            || node.data_fields.iter().any(|(port, field)| {
+                !node.outputs.contains(port) || field.len() > 128 || !field.split('.').all(python_identifier)
+            })
             || (!node.semantics.is_empty() && !matches!(node.kind.as_str(), "input" | "output"))
             || node.semantics.iter().any(|(port, label)| {
                 let ports = if node.kind == "input" { &node.outputs } else { &node.inputs };
@@ -406,6 +550,51 @@ pub(super) fn plan(path: &Path, expected: &str) -> Report {
             if let Some(id) = &node.definition { calls.entry(id.clone()).or_default().push(node.id.clone()); }
         }
         nodes.insert(node.id.clone(), node);
+    }
+    if !graph.positional_inputs.is_empty() {
+        let supplied: HashSet<_> = graph.positional_inputs.iter().map(String::as_str).collect();
+        let input_nodes: Vec<_> = graph.nodes.iter().filter(|node| node.kind == "input").collect();
+        if supplied.len() != graph.positional_inputs.len() || supplied.len() != input_nodes.len()
+            || input_nodes.iter().any(|node| node.outputs.len() != 1 || !supplied.contains(node.id.as_str())) {
+            return fail("GRAPH_POSITIONAL_INPUT_INVALID", "位置输入必须按顺序逐一映射到全部单端口输入节点。");
+        }
+    }
+    let input_nodes = graph.nodes.iter().filter(|node| node.kind == "input");
+    let canonical_inputs: HashSet<_> = input_nodes.clone().flat_map(|node| {
+        std::iter::once(node.id.clone()).chain(node.outputs.iter().map(|port| node.named_input(port)))
+    }).collect();
+    let mut bound_fields = HashSet::new();
+    for node in input_nodes {
+        for (port, field) in &node.data_fields {
+            if (canonical_inputs.contains(field) && *field != node.named_input(port)) || !bound_fields.insert(field) {
+                return fail_at("GRAPH_INPUT_FIELD_AMBIGUOUS", format!("数据字段 {field} 已被其他输入使用。"), &node.id, Some(port), &revision);
+            }
+        }
+    }
+    if let Some(training) = &graph.training {
+        let mut names = HashSet::new();
+        let mut owners = BTreeMap::new();
+        if training.parameter_groups.len() > 64 || (!training.parameter_groups.is_empty()
+            && training.mode.as_deref().unwrap_or("managed-step") != "managed-step") {
+            return fail("GRAPH_PARAMETER_GROUP_INVALID", "参数组最多 64 组，仅适用于受管训练。");
+        }
+        for group in &training.parameter_groups {
+            if !identifier(&group.name) || !names.insert(&group.name) || group.nodes.is_empty()
+                || group.nodes.len() > 512 || group.nodes.iter().collect::<HashSet<_>>().len() != group.nodes.len()
+                || group.freeze == group.lr.is_some() || group.lr.is_some_and(|lr| !lr.is_finite() || lr < 0.) {
+                return fail("GRAPH_PARAMETER_GROUP_INVALID", format!("参数组 {} 需要唯一名称、算子以及学习率或冻结设置。", group.name));
+            }
+            for id in &group.nodes {
+                let Some(def) = nodes.get(id).filter(|node| node.kind == "call").and_then(|node| node.definition.as_ref()) else {
+                    return fail("GRAPH_PARAMETER_GROUP_INVALID", format!("参数组 {} 引用了无效算子 {id}。", group.name));
+                };
+                if let Some((previous, other)) = owners.insert(def, (&group.name, id)) {
+                    if previous != &group.name {
+                        return fail("GRAPH_PARAMETER_GROUP_CONFLICT", format!("{other} 和 {id} 共享定义 {def}，不能分别加入 {previous} 和 {}。", group.name));
+                    }
+                }
+            }
+        }
     }
     let mut group_ids = HashSet::new();
     let mut grouped_nodes = HashSet::new();
@@ -427,13 +616,25 @@ pub(super) fn plan(path: &Path, expected: &str) -> Report {
             current = parents[parent];
         }
     }
+    let mut metric_keys = HashSet::new();
+    for node in &graph.nodes {
+        for metric in &node.metrics {
+            let key = format!("{}/{}", node.id, metric.kind);
+            if node.kind != "output" || !metric.valid() || key.len() > 128 || !metric_keys.insert(key) || metric_keys.len() > 128 {
+                return fail("GRAPH_METRIC_INVALID", "输出指标、目标、分类选项或名称重复/无效。");
+            }
+        }
+    }
     for objective in &graph.objectives {
         let valid_loss = matches!(objective.loss.as_str(), "mse" | "cross_entropy")
             || (objective.loss.len() <= 240 && objective.loss.split_once(':').is_some_and(|(module, name)|
                 !module.is_empty() && !name.is_empty() && !name.contains(':') && !objective.loss.chars().any(char::is_whitespace)));
         if nodes.get(&objective.output).is_none_or(|node| node.kind != "output")
-            || !identifier(&objective.target) || !valid_loss || !objective.weight.is_finite() || objective.weight < 0.0 {
-            return fail("GRAPH_OBJECTIVE_INVALID", "损失声明的输出、目标、损失或权重无效。");
+            || !identifier(&objective.target) || !valid_loss
+            || objective.loss_params.len() > 64 || !objective.loss_params.keys().all(|key| python_identifier(key))
+            || serde_json::to_vec(&objective.loss_params).map_or(true, |raw| raw.len() > 65536)
+            || !objective.weight.is_finite() || objective.weight < 0.0 {
+            return fail("GRAPH_OBJECTIVE_INVALID", "损失声明的输出、目标、损失引用、参数或权重无效。");
         }
     }
     let mut data_review = match &graph.data {
@@ -466,7 +667,7 @@ pub(super) fn plan(path: &Path, expected: &str) -> Report {
             let mut inputs = BTreeSet::new();
             for node in graph.nodes.iter().filter(|node| node.kind == "input") {
                 for port in &node.outputs {
-                    let name = if node.outputs.len() == 1 { node.id.clone() } else { format!("{}.{}", node.id, port) };
+                    let name = node.data_field(port);
                     if selected_input != Some(name.as_str()) {
                         issues.push(json!({"kind":"image_missing_input","node":node.id,"name":name}));
                     }
@@ -520,7 +721,7 @@ pub(super) fn plan(path: &Path, expected: &str) -> Report {
             let mut expected_inputs = BTreeSet::new();
             for node in graph.nodes.iter().filter(|node| node.kind == "input") {
                 for port in &node.outputs {
-                    let name = if node.outputs.len() == 1 { node.id.clone() } else { format!("{}.{}", node.id, port) };
+                    let name = node.data_field(port);
                     if name.len() > 128 {
                         issues.push(json!({"kind":"csv_input_name_too_long","node":node.id,"name":name}));
                     } else if inputs.is_none_or(|fields| !fields.contains_key(&name)) {
@@ -636,6 +837,7 @@ pub(super) fn plan(path: &Path, expected: &str) -> Report {
     let inbound = graph.edges.iter().map(|edge| ((edge.to.node.as_str(), edge.to.port.as_str()),
         (edge.from.node.as_str(), edge.from.port.as_str()))).collect::<BTreeMap<_, _>>();
     let mut shapes = BTreeMap::<(String, String), Option<Shape>>::new();
+    let mut input_shapes = BTreeMap::<(String, String), Option<Shape>>::new();
     let mut output_shapes = BTreeMap::<String, BTreeMap<String, Option<Shape>>>::new();
     let mut objective_output_shapes = BTreeMap::<String, Shape>::new();
     for id in &order {
@@ -656,6 +858,9 @@ pub(super) fn plan(path: &Path, expected: &str) -> Report {
                 (None, Some(expected), true) => Some(expected.clone()),
                 _ => None,
             };
+            if !graph.contracts.is_empty() {
+                input_shapes.insert((node.id.clone(), port.clone()), shape.clone());
+            }
             received.push(shape);
         }
         if node.kind == "output" {
@@ -765,7 +970,12 @@ pub(super) fn plan(path: &Path, expected: &str) -> Report {
             let field = csv_objective_field(&graph, objective, data);
             let target = batch.zip(field.and_then(csv_field_shape))
                 .map(|(batch, shape)| std::iter::once(Some(batch)).chain(shape.into_iter().map(Some)).collect::<Shape>());
-            let status = match (prediction, target.as_ref(), objective.loss.as_str()) {
+            let contract = match objective.loss.as_str() {
+                "torch.nn:MSELoss" => "mse",
+                "torch.nn:CrossEntropyLoss" | "torch.nn.functional:cross_entropy" => "cross_entropy",
+                kind => kind,
+            };
+            let status = match (prediction, target.as_ref(), contract) {
                 (Some(prediction), Some(target), "mse") => {
                     if !compatible(prediction, target) { "conflict" }
                     else if prediction.iter().any(Option::is_none) { "unknown" } else { "consistent" }
@@ -787,7 +997,7 @@ pub(super) fn plan(path: &Path, expected: &str) -> Report {
             }
             // This is a limited advisory based on declared shapes and familiar
             // dtype spellings, not a runtime dtype or value check.
-            if objective.loss == "cross_entropy" {
+            if contract == "cross_entropy" {
                 if let (Some(prediction), Some(target), Some(dtype)) = (prediction, target.as_ref(), field.and_then(csv_field_dtype)) {
                     let index_shape = (prediction.len() >= 2).then(|| prediction.iter().enumerate()
                         .filter_map(|(index, dim)| (index != 1).then_some(*dim)).collect::<Shape>());
@@ -813,16 +1023,26 @@ pub(super) fn plan(path: &Path, expected: &str) -> Report {
     for id in definition_order.iter().rev() { if referenced.contains(id) { referenced.extend(definitions[*id].children.iter().map(String::as_str)); } }
     let unused = definitions.keys().filter(|id| !referenced.contains(id.as_str())).cloned().collect::<Vec<_>>();
     let shared = calls.into_iter().filter(|(_, nodes)| nodes.len() > 1).collect::<BTreeMap<_, _>>();
+    let contract_review = contracts::review(&graph, &nodes, contracts::PortShapes {input:&input_shapes, output:&shapes});
+    if let Some(item) = contracts::first_required_violation(&contract_review) {
+        let mut report = fail_at("GRAPH_CONTRACT_VIOLATION",
+            format!("契约 {} 未通过。期望 {}，实际 {}。", item["id"], item["expected"], item["actual"]),
+            item["node_id"].as_str().unwrap_or_default(), item["port"].as_str(), &revision);
+        report.data["contract_review"] = json!(contract_review);
+        return report;
+    }
     let missing_boundaries = ["input", "output"].into_iter()
         .filter(|kind| !nodes.values().any(|node| node.kind == *kind)).collect::<Vec<_>>();
     let complete = missing.is_empty() && missing_boundaries.is_empty();
-    Report::ok("graph_plan", json!({"committed":false,"input_sha256":revision,
+    let mut report = Report::ok("graph_plan", json!({"committed":false,"input_sha256":revision,
         "topological_order":order,"unconnected_inputs":missing,"missing_boundaries":missing_boundaries,"unused_definitions":unused,
         "shared_definitions":shared,"status":if complete {"structurally_connected"} else {"incomplete"},
         "shape_status":"conditional_on_declared_contracts","output_shapes":output_shapes,"data_review":data_review,
         "dtype_advisories":dtype_advisories,
         "groups":graph.groups.iter().map(|group| json!({"id":group.id,"parent":group.parent,"nodes":group.nodes})).collect::<Vec<_>>(),"runtime_verified":false,
-        "note":"形状仅基于手动声明和汇合规则；未知维度保持未知，不导入工厂、不运行模型或写入项目。"}))
+        "note":"形状仅基于手动声明和汇合规则；未知维度保持未知，不导入工厂、不运行模型或写入项目。"}));
+    if !contract_review.is_empty() { report.data["contract_review"] = json!(contract_review); }
+    report
 }
 
 pub(super) fn bundle_reference(bytes: &[u8]) -> Result<Option<Value>, String> {
@@ -964,6 +1184,18 @@ pub(super) fn reorder_plan(path: &Path, expected: &str, moved: &str, anchor: &st
         target["dtype_definitions"] = json!(sequence);
         dtype_updates.push(cast.id.clone());
     }
+    if !graph.contracts.is_empty() {
+        let (temporary, digest) = match super::graph_edit::temporary(&proposal) {
+            Ok(value) => value,
+            Err(error) => return reject("GRAPH_INVALID", error),
+        };
+        let mut planned = plan(temporary.path(), &digest);
+        if !planned.success() {
+            planned.operation = "graph_reorder_plan".into();
+            if planned.data.is_object() { planned.data["input_sha256"] = json!(expected); }
+            return planned;
+        }
+    }
     Report::ok("graph_reorder_plan", json!({"committed":false,"input_sha256":expected,"before":chain,"after":reordered,
         "graph":proposal,"dtype_advisories":dtype_advisories,"dtype_sequence_updates":dtype_updates,"runtime_verified":false,
         "note":"仅预览连接变更；显示分组成员不变，dtype 名称差异可能为别名，未知形状与运行行为未验证。"}))
@@ -973,6 +1205,26 @@ pub(super) fn reorder_plan(path: &Path, expected: &str, moved: &str, anchor: &st
 // again after planning, so the topology and code always describe the same bytes.
 pub(super) fn generate<B: Backend>(app: &Application<B>, path: &Path, expected: &str,
     output: Option<&str>, expected_source: Option<&str>, apply: bool, if_plan: Option<&str>) -> Report {
+    generate_source(app, path, expected, output, expected_source, apply, if_plan, false)
+}
+
+fn emit_batch_key(source: &mut String, canonical: &str, field: &str, indent: usize) -> String {
+    let quote = |text: &str| serde_json::to_string(text).expect("string serialization");
+    let padding = " ".repeat(indent);
+    let key = if field == canonical {
+        quote(canonical)
+    } else {
+        let canonical = quote(canonical);
+        writeln!(source, "{padding}input_key = {canonical} if {canonical} in kwargs else {}", quote(field)).unwrap();
+        "input_key".to_owned()
+    };
+    let expected = if field == canonical { canonical.to_owned() } else { format!("{canonical} (bound data field {field})") };
+    writeln!(source, "{padding}if {key} not in kwargs:\n{padding}    raise ValueError({})", quote(&format!("Missing graph input {expected}"))).unwrap();
+    key
+}
+
+fn generate_source<B: Backend>(app: &Application<B>, path: &Path, expected: &str,
+    output: Option<&str>, expected_source: Option<&str>, apply: bool, if_plan: Option<&str>, trace_draft: bool) -> Report {
     let mut planned = plan(path, expected);
     if !planned.success() { planned.operation = "graph_generate".into(); return planned; }
     let fail_generate = |code, message| Report::error("graph_generate", code, message, "检查图声明并重新预览；未写入文件或执行用户代码。 ");
@@ -1078,6 +1330,26 @@ class GraphModel(nn.Module):
     def __init__(self):
         super().__init__()
 "#);
+    if resolved.iter().any(|(factory, _)| factory == "model_maven:imported_model") {
+        source = source.replacen("def _check_shape(", &format!("{}def _check_shape(",
+            include_str!("templates/imported_model.py")), 1)
+            .replacen("    module, name = reference.split", "    if reference == 'model_maven:imported_model':\n        if children:\n            raise ValueError('Imported models construct their own children')\n        return _make_imported_model(**json.loads(parameters))\n    module, name = reference.split", 1);
+    }
+    let runtime_contracts = contracts::runtime_values(&graph);
+    let contract_ports = contracts::observed_ports(&graph);
+    if trace_draft {
+        source = source.replacen(
+            "    component = value(*children, **json.loads(parameters))",
+            "    observe = globals().get('_model_maven_factory_trace')\n    if observe is not None:\n        observe(reference, value)\n    component = value(*children, **json.loads(parameters))",
+            1,
+        );
+    }
+    if !runtime_contracts.is_empty() {
+        let specs = quote(&serde_json::to_string(&runtime_contracts).expect("validated contracts serialize"));
+        let helper = include_str!("templates/graph_contracts.py");
+        source = source.replacen("\n\nclass GraphModel",
+            &format!("\n\nGRAPH_CONTRACTS = json.loads({specs})\n{helper}\n\nclass GraphModel"), 1);
+    }
     if graph.nodes.iter().any(|node| !node.input_dtypes.is_empty() || !node.output_dtypes.is_empty()) {
         let dtype_helper = r#"
 
@@ -1093,6 +1365,15 @@ def _check_dtype(value, name, location):
 "#;
         source = source.replacen("\n\nclass GraphModel", &format!("{dtype_helper}\n\nclass GraphModel"), 1);
     }
+    if let Some(config) = graph.training.as_ref().and_then(|t| t.scheduler.as_ref()) {
+        writeln!(source, "        self._model_maven_scheduler = json.loads({})",
+            quote(&serde_json::to_string(config).expect("validated scheduler"))).unwrap();
+    }
+    // Preserve source fingerprints for existing graphs using plain built-in objectives.
+    let assembled_losses = graph.objectives.iter().any(|obj| !obj.loss_params.is_empty() || obj.loss.contains(':'));
+    if assembled_losses {
+        source = source.replace("def __init__(self):", "def __init__(self, objectives=None):");
+    }
     let named_components = graph.component_storage.as_deref() == Some("named");
     let has_containers = active_definitions.iter().any(|definition| !definition.children.is_empty() || definition.children_style.is_some());
     let has_list_children = active_definitions.iter().any(|definition| definition.children_style.as_deref() == Some("list"));
@@ -1103,8 +1384,10 @@ def _check_dtype(value, name, location):
     if !has_containers {
         // Preserve byte-for-byte generation for existing graphs. Identity
         // checks and conditional updates rely on this source remaining stable.
-        source = source.replacen("def _make_component(reference, parameters, children=()):", "def _make_component(reference, parameters):", 1)
-            .replacen("    component = value(*children, **json.loads(parameters))", "    component = value(**json.loads(parameters))", 1);
+        if !resolved.iter().any(|(factory, _)| factory == "model_maven:imported_model") {
+            source = source.replacen("def _make_component(reference, parameters, children=()):", "def _make_component(reference, parameters):", 1)
+                .replacen("    component = value(*children, **json.loads(parameters))", "    component = value(**json.loads(parameters))", 1);
+        }
         source.push_str(if named_components { "        self.components = nn.ModuleDict({\n" } else { "        self.components = nn.ModuleList([\n" });
         for (definition, (factory, params)) in active_definitions.iter().zip(&resolved) {
             let params = match serde_json::to_string(params) {
@@ -1152,8 +1435,41 @@ def _check_dtype(value, name, location):
     }
     let input_nodes = graph.nodes.iter().filter(|node| node.kind == "input").collect::<Vec<_>>();
     source.push_str(if named_components { "        })\n" } else { "        ])\n" });
+    if assembled_losses {
+        source.push_str(r#"        if objectives is None:
+            objectives = GRAPH_OBJECTIVES
+        self._objective_specs = [(obj["loss"], dict(obj.get("loss_params", {}))) for obj in objectives]
+        self.objective_losses = nn.ModuleList(
+            _GraphObjective(reference, params) for reference, params in self._objective_specs
+        )
+"#);
+    }
+    if let Some(training) = graph.training.as_ref().filter(|t| !t.parameter_groups.is_empty()) {
+        source.push_str("\n    def model_maven_parameter_groups(self):\n        # Call sites resolve to live modules, including shared instances.\n        return [\n");
+        for group in &training.parameter_groups {
+            let calls = group.nodes.iter().map(|id| {
+                let def = nodes[id.as_str()].definition.as_deref().expect("validated group");
+                let key = if named_components { quote(&format!("component_{def}")) } else { definitions[def].to_string() };
+                format!("{}: self.components[{key}]", quote(id))
+            }).collect::<Vec<_>>().join(", ");
+            writeln!(source, "            ({}, {{{calls}}}, {}),", quote(&group.name),
+                group.lr.map_or_else(|| "None".to_owned(), |lr| lr.to_string())).unwrap();
+        }
+        source.push_str("        ]\n");
+    }
+    if graph.positional_inputs.is_empty() {
     source.push_str("\n    def forward(self, *args, **kwargs):\n        # Accept either the graph's nested input mapping or named batch inputs.\n        if args:\n            if len(args) != 1 or kwargs:\n                raise TypeError('Pass one graph input mapping or named inputs, not both')\n            inputs = args[0]\n");
-    if input_nodes.len() == 1 && input_nodes[0].outputs.len() == 1 {
+    } else {
+        source.push_str("\n    def forward(self, *args, **kwargs):\n        # Convert the declared positional batch to named graph ports.\n        if args:\n");
+        writeln!(source, "            if kwargs or len(args) != {}:\n                raise TypeError('Pass the declared positional tensor inputs or named inputs')", graph.positional_inputs.len()).unwrap();
+        source.push_str("            inputs = {\n");
+        for (index, id) in graph.positional_inputs.iter().enumerate() {
+            let node = nodes[id.as_str()];
+            writeln!(source, "                {}: {{{}: args[{index}]}},", quote(id), quote(&node.outputs[0])).unwrap();
+        }
+        source.push_str("            }\n");
+    }
+    if graph.positional_inputs.is_empty() && input_nodes.len() == 1 && input_nodes[0].outputs.len() == 1 {
         let node = input_nodes[0];
         writeln!(source, "            if not isinstance(inputs, dict):\n                inputs = {{{}: {{{}: inputs}}}}", quote(&node.id), quote(&node.outputs[0])).unwrap();
     }
@@ -1161,9 +1477,10 @@ def _check_dtype(value, name, location):
     source.push_str("            inputs = {}\n            used = set()\n");
     for node in input_nodes {
         if node.outputs.len() == 1 {
-            writeln!(source, "            if {} not in kwargs:\n                raise ValueError({})", quote(&node.id), quote(&format!("Missing graph input {}", node.id))).unwrap();
-            writeln!(source, "            inputs[{}] = {{{}: kwargs[{}]}}", quote(&node.id), quote(&node.outputs[0]), quote(&node.id)).unwrap();
-            writeln!(source, "            used.add({})", quote(&node.id)).unwrap();
+            let field = node.data_field(&node.outputs[0]);
+            let key = emit_batch_key(&mut source, &node.id, &field, 12);
+            writeln!(source, "            inputs[{}] = {{{}: kwargs[{key}]}}", quote(&node.id), quote(&node.outputs[0])).unwrap();
+            writeln!(source, "            used.add({key})").unwrap();
         } else {
             writeln!(source, "            if {} in kwargs:", quote(&node.id)).unwrap();
             writeln!(source, "                inputs[{}] = kwargs[{}]  # mapping of named output ports", quote(&node.id), quote(&node.id)).unwrap();
@@ -1171,15 +1488,20 @@ def _check_dtype(value, name, location):
             source.push_str("            else:\n");
             writeln!(source, "                inputs[{}] = {{}}", quote(&node.id)).unwrap();
             for port in &node.outputs {
-                let flat = format!("{}.{}", node.id, port);
-                writeln!(source, "                if {} not in kwargs:\n                    raise ValueError({})", quote(&flat), quote(&format!("Missing graph input {flat}"))).unwrap();
-                writeln!(source, "                inputs[{}][{}] = kwargs[{}]", quote(&node.id), quote(port), quote(&flat)).unwrap();
-                writeln!(source, "                used.add({})", quote(&flat)).unwrap();
+                let key = emit_batch_key(&mut source, &node.named_input(port), &node.data_field(port), 16);
+                writeln!(source, "                inputs[{}][{}] = kwargs[{key}]", quote(&node.id), quote(port)).unwrap();
+                writeln!(source, "                used.add({key})").unwrap();
             }
         }
     }
     source.push_str("            if set(kwargs) != used:\n                raise ValueError(f'Unexpected graph input names: {sorted(set(kwargs) - used)}')\n");
     source.push_str("        values = {}\n        outputs = {}\n");
+    if !contract_ports.is_empty() {
+        source.push_str("        contract_observations = {}\n");
+    }
+    if trace_draft {
+        source.push_str("        graph_trace = getattr(self, \"_model_maven_graph_trace\", None)\n");
+    }
     let mut locations = Map::new();
     // The generated prefix and every node block end in a newline. Count the
     // prefix once and then only scan each appended block, rather than scanning
@@ -1196,6 +1518,12 @@ def _check_dtype(value, name, location):
             let value = format!("values[({}, {})]", quote(from_node), quote(from_port));
             checked(value, node.input_shapes.get(port), node.input_dtypes.get(port), format!("{}.{} input", node.id, port))
         }).collect::<Vec<_>>();
+        for (index, port) in node.inputs.iter().enumerate() {
+            if contract_ports.contains(&(id, port, "input")) {
+                writeln!(source, "        _observe_graph_port(self, contract_observations, ({}, {}, \"input\"), {})",
+                    quote(id), quote(port), incoming[index]).unwrap();
+            }
+        }
         match node.kind.as_str() {
             "input" => for port in &node.outputs {
                 let value = format!("inputs[{}][{}]", quote(&node.id), quote(port));
@@ -1303,19 +1631,72 @@ def _check_dtype(value, name, location):
             "output" => writeln!(source, "        outputs[{}] = {}", quote(node.output_name.as_deref().unwrap_or(&node.id)), incoming[0]).unwrap(),
             _ => return fail_generate("GRAPH_PLAN_INVALID", "拓扑节点类型无效。".to_owned()),
         }
+        for port in &node.outputs {
+            if contract_ports.contains(&(id, port, "output")) {
+                writeln!(source, "        _observe_graph_port(self, contract_observations, ({}, {}, \"output\"), values[({}, {})])",
+                    quote(id), quote(port), quote(id), quote(port)).unwrap();
+            }
+        }
+        if trace_draft {
+            writeln!(source, "        if graph_trace is not None:\n            graph_trace({})", quote(id)).unwrap();
+        }
         next_line += source.as_bytes()[block_start..].iter().filter(|byte| **byte == b'\n').count();
     }
-    source.push_str("        return outputs\n\n\ndef model():\n    return GraphModel()\n");
+    source.push_str("        return outputs\n\n\n");
+    if assembled_losses {
+        source.push_str("def model(objectives=None):\n    return GraphModel(objectives)\n");
+    } else {
+        source.push_str("def model():\n    return GraphModel()\n");
+    }
+    let mut metric_specs = Vec::new();
+    for node in &graph.nodes {
+        for metric in &node.metrics {
+            let mut value = json!(metric);
+            value["key"] = json!(format!("{}/{}", node.id, metric.kind));
+            value["output"] = json!(node.output_name.as_deref().unwrap_or(&node.id));
+            metric_specs.push(value);
+        }
+    }
+    if !metric_specs.is_empty() {
+        let specs = serde_json::to_string(&metric_specs).expect("validated graph metrics serialize");
+        writeln!(source, "\nGraphModel.model_maven_metric_specs = json.loads({})\n", quote(&specs)).unwrap();
+        source.push_str(include_str!("../../python/model_maven_worker/model/graph_metrics.py"));
+        source.push_str(include_str!("templates/graph_evaluate.py"));
+    }
     let objective_values = graph.objectives.iter().map(|objective| {
         let node = nodes[objective.output.as_str()];
-        json!({"output":node.output_name.as_deref().unwrap_or(&node.id),"target":objective.target,
-            "loss":objective.loss,"weight":objective.weight})
+        let mut obj = json!(objective);
+        obj["output"] = json!(node.output_name.as_deref().unwrap_or(&node.id));
+        obj
     }).collect::<Vec<_>>();
     let objectives = serde_json::to_string(&objective_values).expect("validated objectives serialize");
     writeln!(source, "\n\nGRAPH_OBJECTIVES = json.loads({})", quote(&objectives)).unwrap();
     let references = serde_json::to_string(&component_refs).expect("resolved references serialize");
     writeln!(source, "GRAPH_COMPONENT_REFS = json.loads({})  # provenance at generation time", quote(&references)).unwrap();
-    source.push_str(include_str!("templates/graph_step.py"));
+    if assembled_losses {
+        source.push_str(include_str!("templates/graph_objective.py"));
+    }
+    let step = include_str!("templates/graph_step.py");
+    let (fields, dispatch) = if assembled_losses {
+        (r#""loss", "loss_params", "weight""#, r#"        loss = _objective_call(model, index, kind, objective.get("loss_params", {}), prediction, expected)"#)
+    } else {
+        (r#""loss", "weight""#, include_str!("templates/graph_legacy_loss.inc").trim_end())
+    };
+    let dispatch = dispatch.lines().map(|line| format!("    {line}")).collect::<Vec<_>>().join("\n");
+    let mut step = step.replace(r#""<loss-fields>""#, fields).replace("            #LOSS_DISPATCH", &dispatch);
+    if !runtime_contracts.is_empty() {
+        step = step.replacen("    losses = {}", "    _check_graph_training(model, predictions, targets, objectives)\n    losses = {}", 1);
+    }
+    let metric_entry = if metric_specs.is_empty() { "" } else {
+        r#", "metrics": graph_metric_batch(GraphModel.model_maven_metric_specs, predictions, batch)"#
+    };
+    source.push_str(&step.replace("#STEP_RESULT", &format!(r#"return {{"loss": total, "losses": losses{metric_entry}}}"#)));
+    if !graph.objectives.is_empty() || graph.training.is_some() {
+        source.push_str("\n# The worker rechecks explicit objective overrides before saving or restoring step state.\nstep.MODEL_MAVEN_GRAPH_OBJECTIVES = GRAPH_OBJECTIVES\n");
+        if !graph.objectives.is_empty() && graph.objectives.iter().all(|objective| matches!(objective.loss.as_str(), "mse" | "cross_entropy")) {
+            source.push_str("step.MODEL_MAVEN_STATELESS = True\n");
+        }
+    }
     let source_sha256 = super::scaffold::sha256_bytes(source.as_bytes());
     let module = match output {
         Some(file) => match file.strip_suffix(".py").filter(|name| python_identifier(name) && name.is_ascii() && name.len() <= 128) {
@@ -1351,10 +1732,37 @@ def _check_dtype(value, name, location):
         Ok(revision) => revision, Err(error) => return fail_generate("GRAPH_PLAN_INVALID", error),
     };
     if !apply {
-        return Report::ok("graph_generate", json!({"committed":false,"input_sha256":expected,"source_sha256":source_sha256,
-            "source":source,"node_lines":locations,"plan":proposal,"plan_revision":plan_revision,
+        let draft_marks = graph.nodes.iter().filter(|node| node.kind == "output").flat_map(|node| {
+            node.draft_rules.iter().filter(|(_, rules)| !rules.is_empty()).map(|(port, rules)| {
+                json!({"name":node.output_name.as_deref().unwrap_or(&node.id), "role":node.semantics.get(port), "rules":rules})
+            })
+        }).collect::<Vec<_>>();
+        let draft_training = graph.training.as_ref().map(|training| json!({
+            "mode":training.mode.as_deref().unwrap_or("managed-step"), "step":training.step,
+            "optimizer":training.optimizer, "step_params":training.step_params, "scheduler":training.scheduler,
+            "parameter_groups":training.parameter_groups.iter().map(|group| json!({
+                "name":group.name,"nodes":group.nodes,"freeze":group.freeze,"lr":group.lr,
+            })).collect::<Vec<_>>(),
+            "has_objective":!graph.objectives.is_empty(),
+        }));
+        let mut report = Report::ok("graph_generate", json!({"committed":false,"input_sha256":expected,"source_sha256":source_sha256,
+            "source":source,"node_lines":locations,"declared_data":graph.data,"draft_training":draft_training,"draft_marks":draft_marks,"draft_objectives":objective_values,
+            "draft_component_paths":active_definitions.iter().enumerate().map(|(index,definition)| {
+                let path = if named_components {format!("components.component_{}", definition.id)} else {format!("components.{index}")};
+                (&definition.id,path)
+            }).collect::<BTreeMap<_,_>>(),
+            "draft_output_nodes":graph.nodes.iter().filter(|node|node.kind=="output").map(|node|(node.output_name.as_deref().unwrap_or(&node.id),&node.id)).collect::<BTreeMap<_,_>>(),
+            "plan":proposal,"plan_revision":plan_revision,
             "shape_status":"conditional_on_declared_contracts","runtime_verified":false,
             "note":"可审阅的 PyTorch 源码草案；工厂仅在实例化时执行，尚未写入或验证。"}));
+        if planned.data["contract_review"].is_array() {
+            report.data["contract_review"] = planned.data["contract_review"].clone();
+        }
+        if trace_draft {
+            let document = serde_json::from_slice::<Value>(&bytes).expect("validated graph JSON");
+            report.data["graph_content_sha256"] = json!(super::scaffold::sha256_bytes(document.to_string().as_bytes()));
+        }
+        return report;
     }
     if if_plan != Some(plan_revision.as_str()) {
         return fail_generate("GRAPH_PLAN_CONFLICT", "源码、输出位置或项目已变化；请重新预览。".to_owned());
@@ -1398,18 +1806,20 @@ def _check_dtype(value, name, location):
 
 /// Run draft-generated source in a fresh worker against a captured input.
 pub(super) fn draft_probe<B: Backend>(app: &Application<B>, cli: &Cli, path: &Path, expected: &str,
-    snapshot: &Path, input_digest: &str, batch: Option<&str>, model_device: Option<&str>, expected_config: &str) -> Report {
+    snapshot: Option<&Path>, input_digest: Option<&str>, batch: Option<&str>, model_device: Option<&str>, expected_config: &str,
+    trial_one: bool, diagnostic_updates: Option<u32>, observed_definitions: &[String], eval_split: Option<&str>,
+    invariance_check: Option<&Path>, diagnostic_checkpoint: Option<(&str, &str)>) -> Report {
     let fail = |code, message: String| Report::error("graph_draft_probe", code, message,
         "草稿、源码和快照均未修改；检查图、输入及运行环境后重试。");
     let digest_valid = |value: &str| value.len() == 64 && value.bytes().all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte));
-    if !digest_valid(input_digest) || (expected_config != "absent" && !digest_valid(expected_config)) {
+    if input_digest.is_some_and(|value| !digest_valid(value)) || (expected_config != "absent" && !digest_valid(expected_config)) {
         return fail("GRAPH_DRAFT_IDENTITY_INVALID", "输入或项目配置摘要无效。".into());
     }
     if model_device.is_some_and(|value| value.trim() != value || value.is_empty() || value.len() > 128 || value.chars().any(char::is_control)) {
         return fail("PROBE_DEVICE_INVALID", "预览模型设备标识无效。".into());
     }
-    if cli.variant.is_some() || cli.capture_input_to.is_some() || cli.replay_input_from.is_some() {
-        return fail("GRAPH_DRAFT_OPTIONS_UNSUPPORTED", "草稿预览不加载变体，也不接受全局捕获或重放选项。".into());
+    if cli.variant.is_some() || cli.replay_input_from.is_some() {
+        return fail("GRAPH_DRAFT_OPTIONS_UNSUPPORTED", "草稿预览不加载变体；请通过 --snapshot 选择要重放的输入。".into());
     }
     let python = match require_python(cli, "graph_draft_probe") { Ok(python) => python, Err(report) => return report };
     let root = match std::env::current_dir().and_then(|path| path.canonicalize()) {
@@ -1421,26 +1831,106 @@ pub(super) fn draft_probe<B: Backend>(app: &Application<B>, cli: &Cli, path: &Pa
         Err(error) => return fail("PROJECT_CONFIG_INVALID", error),
     };
     if revision != expected_config { return fail("PROJECT_CONFIG_CONFLICT", "项目配置已变化。".into()); }
-    let proposal = generate(app, path, expected, None, None, false, None);
+    let proposal = generate_source(app, path, expected, None, None, false, None, true);
     if !proposal.success() { let mut report = proposal; report.operation = "graph_draft_probe".into(); return report; }
     let Some(source) = proposal.data["source"].as_str() else { return fail("GRAPH_DRAFT_SOURCE_INVALID", "未取得草稿源码。".into()); };
     let Some(source_digest) = proposal.data["source_sha256"].as_str() else { return fail("GRAPH_DRAFT_SOURCE_INVALID", "未取得草稿源码摘要。".into()); };
-    let Some(snapshot_path) = snapshot.to_str() else { return fail("GRAPH_DRAFT_INPUT_INVALID", "快照路径无法表示为 UTF-8。".into()); };
+    let capture = cli.capture_input_to.as_deref();
+    let input_path = capture.or(snapshot).and_then(Path::to_str);
+    let trial = trial_one || diagnostic_updates.is_some();
+    if !trial && eval_split.is_some() {
+        return fail("GRAPH_DRAFT_EVAL_CONFIGURATION", "选择训练试跑后再评估留出批次。".into());
+    }
+    if !trial && (input_path.is_none() || capture.is_some() == snapshot.is_some() || snapshot.is_some() != input_digest.is_some()) {
+        return fail("GRAPH_DRAFT_INPUT_INVALID", "请选择图声明的批次并捕获，或提供已有快照和摘要。".into());
+    }
+    let declared = &proposal.data["declared_data"];
+    if (capture.is_some() || trial) && !declared["factory"].is_string() {
+        return fail("GRAPH_DATA_REQUIRED", "请先为图绑定批次数据。".into());
+    }
     let mut runtime = json!({"python_executable":python,"timeout_seconds":cli.timeout.unwrap_or(30)});
     if let Some(config) = &config { super::run::apply_project_runtime_defaults(config, &mut runtime); }
     if let Err(mut report) = super::run::resolve_worker_directory("probe", &root, &mut runtime, false) { report.operation = "graph_draft_probe".into(); return report; }
     if let Err(mut report) = super::run::resolve_worker_import_roots("probe", &root, &mut runtime, false) { report.operation = "graph_draft_probe".into(); return report; }
-    let request = json!({"protocol_version":PROTOCOL_VERSION,"operation":"graph_draft_probe",
+    let mut request = json!({"protocol_version":PROTOCOL_VERSION,"operation":"graph_draft_probe",
         "required_features":["graph.draft_replay_v1"],"project_root":root,"generated_source":source,
-        "generated_source_sha256":source_digest,"draft_graph_sha256":expected,"replay_input_from":snapshot_path,
+        "generated_source_sha256":source_digest,"draft_graph_sha256":expected,"replay_input_from":snapshot,
         "expected_input_content":input_digest,"batch":batch,"batch_params":{},"training":false,"seed":cli.seed,
         "probe_device":model_device,"runtime":runtime});
+    if let Some(path) = invariance_check {
+        let check = super::scaffold::read_recipe_for_update(path).ok().and_then(|bytes| {
+            (bytes.len() <= 8192).then(|| serde_json::from_slice::<Value>(&bytes).ok()).flatten()
+        });
+        let Some(check) = check.filter(Value::is_object) else {
+            return fail("GRAPH_INVARIANCE_INVALID", "请提供不超过 8 KiB 的不变性检查声明。".into());
+        };
+        request["draft_invariance"] = check;
+    }
+    if let Some((run, digest)) = diagnostic_checkpoint {
+        if digest.len() != 64 || !digest.bytes().all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte)) {
+            return fail("GRAPH_DIAGNOSTIC_CHECKPOINT_INVALID", "请输入已审核的 checkpoint 指纹。".into());
+        }
+        let path = match app.runs.latest_checkpoint(&root, run) {
+            Ok(path) => path,
+            Err(error) => return fail("GRAPH_DIAGNOSTIC_CHECKPOINT_UNAVAILABLE", error),
+        };
+        request["draft_diagnostic_checkpoint"] = json!({"run":run,"path":path,"sha256":digest});
+    }
+    if proposal.data["contract_review"].is_array() {
+        request["draft_contract_review"] = proposal.data["contract_review"].clone();
+    }
+    if capture.is_some() {
+        request["required_features"] = json!(["graph.draft_batch_v1"]);
+        request["capture_input_to"] = json!(input_path);
+        request["batch"] = declared["factory"].clone();
+        request["batch_params"] = declared["params"].clone();
+        request["batch_binding"] = declared["binding"].clone();
+    }
+    if trial {
+        let training = &proposal.data["draft_training"];
+        if training["mode"] != "managed-step" || training["has_objective"] != true {
+            return fail("GRAPH_TRIAL_CONFIGURATION_REQUIRED", "请配置托管训练与损失后再试跑。".into());
+        }
+        request["required_features"] = json!(["graph.draft_trial_one_v1"]);
+        if diagnostic_checkpoint.is_some() {
+            request["required_features"].as_array_mut().unwrap().push(json!("graph.draft_checkpoint_diagnostic_v1"));
+        }
+        request["draft_trial"] = training.clone();
+        request["draft_marks"] = proposal.data["draft_marks"].clone();
+        request["draft_output_nodes"] = proposal.data["draft_output_nodes"].clone();
+        request["batch"] = declared["factory"].clone();
+        request["batch_params"] = declared["params"].clone();
+        request["batch_binding"] = declared["binding"].clone();
+        request["runtime"]["device"] = json!(model_device.unwrap_or("cpu"));
+        if let Some(updates) = diagnostic_updates {
+            let mut components = BTreeMap::new();
+            if observed_definitions.len() > 8 {
+                return fail("GRAPH_MECHANISM_SCOPE_INVALID", "仅观察当前假设涉及的图组件，最多八项。".into());
+            }
+            for definition in observed_definitions {
+                let Some(path) = proposal.data["draft_component_paths"][definition].as_str() else {
+                    return fail("GRAPH_MECHANISM_SCOPE_INVALID", "观察组件不属于当前草稿。".into());
+                };
+                components.insert(definition, path);
+            }
+            request["draft_mechanism"] = json!({"updates":updates,"components":components});
+        }
+        if let Some(split) = eval_split {
+            if cli.seed.is_none() || declared["params"]["split"] != "train" {
+                return fail("GRAPH_DRAFT_EVAL_CONFIGURATION", "小型对照需要固定种子和声明的 CSV train 切分。".into());
+            }
+            request["draft_eval_split"] = json!(split);
+            let profile = json!({"training":training,"objectives":proposal.data["draft_objectives"]});
+            request["draft_eval_profile_sha256"] = json!(super::scaffold::sha256_bytes(profile.to_string().as_bytes()));
+        }
+    }
     let mut result = app.backend.execute(&request);
     if !result.success() && result.data["draft_graph_sha256"] == expected
         && result.data["draft_source_sha256"] == source_digest {
         let line = result.data["draft_forward_line"].as_u64();
         let end_line = source.lines().position(|line| line == "        return outputs").map(|index| index as u64 + 1);
-        if let (Some(line), Some(end_line), Some(locations)) = (line, end_line, proposal.data["node_lines"].as_object()) {
+        if !result.data["possible_node_id"].is_string()
+            && let (Some(line), Some(end_line), Some(locations)) = (line, end_line, proposal.data["node_lines"].as_object()) {
             if line < end_line {
                 if let Some((node, _)) = locations.iter().filter_map(|(node, start)| start.as_u64().filter(|start| *start <= line && *start < end_line).map(|start| (node, start))).max_by_key(|(_, start)| *start) {
                     result.data["possible_node_id"] = json!(node);
@@ -1449,13 +1939,52 @@ pub(super) fn draft_probe<B: Backend>(app: &Application<B>, cli: &Cli, path: &Pa
             }
         }
     }
-    if result.success() && (result.data["draft_graph_sha256"] != expected || result.data["draft_source_sha256"] != source_digest
+    if trial {
+        if result.success() && (result.data["draft_graph_sha256"] != expected
+            || result.data["draft_source_sha256"] != source_digest
+            || result.data["preview_scope"] != "fresh-worker-graph-draft"
+            || result.data["preflight"]["forward_execution"] != "executed"
+            || result.data["optimizer_updates"] != diagnostic_updates.unwrap_or(1) || result.data["checkpoint_saved"] != false
+            || diagnostic_updates.is_some_and(|steps| result.data["mechanism"]["steps"].as_array().is_none_or(|rows| rows.len()!=steps as usize))
+            || diagnostic_checkpoint.is_some_and(|(run, digest)| {
+                let origin = &result.data["diagnostic_origin"];
+                origin["run"] != run || origin["checkpoint_sha256"] != digest || origin["scope"] != "weights_only"
+            })
+            || eval_split.is_some_and(|split| result.data["heldout_evaluation"]["split"] != split)
+            || (snapshot.is_some() && (result.data["batch_content"]["digest"].as_str() != input_digest
+                || result.data["batch_snapshot"]["status"] != "replayed"
+                || !result.data["training_targets"]["digest"].is_string()))) {
+            return fail("GRAPH_DRAFT_EVIDENCE_INVALID", "临时训练的更新回执不完整。".into());
+        }
+        if result.data["draft_graph_sha256"] == expected && result.data["draft_source_sha256"] == source_digest {
+            result.data["draft_config_revision"] = json!(revision);
+            result.data["draft_graph_content_sha256"] = proposal.data["graph_content_sha256"].clone();
+        }
+        if diagnostic_updates.is_some()
+            && let Some(signals) = crate::ai::experiment::mechanism_signals(&result.data["mechanism"])
+        {
+            result.data["mechanism_signals"] = signals;
+        }
+        result.operation = "graph_draft_probe".into();
+        return result;
+    }
+    let attempted_forward = result.success() || result.data["forward_execution"] == "failed";
+    if attempted_forward && (result.data["draft_graph_sha256"] != expected || result.data["draft_source_sha256"] != source_digest
         || result.data["preview_scope"] != "fresh-worker-graph-draft" || result.data["weights_loaded"] != false
-        || result.data["batch_content"]["algorithm"] != "sha256-forward-input-v1"
-        || result.data["batch_content"]["digest"] != input_digest || result.data["batch_snapshot"]["status"] != "replayed"
+        || (snapshot.is_some() && (result.data["batch_content"]["algorithm"] != "sha256-forward-input-v1"
+            || result.data["batch_content"]["digest"].as_str() != input_digest || result.data["batch_snapshot"]["status"] != "replayed"))
+        || (capture.is_some() && !matches!(result.data["batch_snapshot"]["status"].as_str(), Some("captured" | "unsupported")))
         || result.data["batch_snapshot"]["format"] != "model-maven-forward-input-snapshot-v1"
-        || result.data["forward_execution"] != "executed") {
+        || (result.success() && result.data["forward_execution"] != "executed")) {
         return fail("GRAPH_DRAFT_EVIDENCE_INVALID", "草稿前向或输入重放回执不完整。".into());
+    }
+    if attempted_forward {
+        result.data["draft_config_revision"] = json!(revision);
+        result.data["draft_graph_content_sha256"] = proposal.data["graph_content_sha256"].clone();
+    }
+    if invariance_check.is_some() && result.success()
+        && result.data["invariance"]["status"] != "passed" {
+        return fail("GRAPH_INVARIANCE_EVIDENCE_MISSING", "工人未返回不变性实测结果。".into());
     }
     result.operation = "graph_draft_probe".into();
     result
@@ -1525,6 +2054,9 @@ pub(super) fn bind_project<B: Backend>(app: &Application<B>, graph_path: &Path, 
     candidate["model"] = json!(model);
     candidate["model_params"] = json!({});
     candidate["model_injections"] = json!({});
+    if let Some(python) = &graph.runtime_python {
+        candidate["runtime_python"] = json!(python);
+    }
     if include_data {
         let data = graph.data.as_ref().expect("checked data");
         candidate["batch"] = json!(data.factory);
@@ -1534,7 +2066,7 @@ pub(super) fn bind_project<B: Backend>(app: &Application<B>, graph_path: &Path, 
     let candidate_revision = match crate::domain::input::content_revision(&candidate) {
         Ok(value) => value, Err(error) => return fail("PROJECT_CONFIG_INVALID", error),
     };
-    let plan = json!({"version":1,"project_root":root,"graph_sha256":expected_graph,"source":source,
+    let mut plan = json!({"version":1,"project_root":root,"graph_sha256":expected_graph,"source":source,
         "source_sha256":expected_source,"from_revision":revision,"candidate_revision":candidate_revision,
         "model":model,"include_data":include_data,"batch":if include_data {graph.data.as_ref().map(|data| data.factory.as_str())} else {None},
         "creates_project":current.is_none(),"clears_model_params_and_injections":current.is_some(),
@@ -1555,6 +2087,9 @@ pub(super) fn bind_project<B: Backend>(app: &Application<B>, graph_path: &Path, 
             "runtime_binding":"not_applied"
         },
         "unchanged":current.as_ref() == Some(&candidate)});
+    if let Some(python) = &graph.runtime_python {
+        plan["runtime_python"] = json!(python);
+    }
     let plan_revision = match crate::domain::input::content_revision(&plan) {
         Ok(value) => value, Err(error) => return fail("GRAPH_PLAN_INVALID", error),
     };
@@ -1647,7 +2182,7 @@ pub(super) fn delivery_plan<B: Backend>(app: &Application<B>, draft: &Path, expe
             && current["batch_params"] == json!(data.params),
         _ => false,
     };
-    let overview = json!({"draft_sha256":expected_draft,"graph_output":output,"graph_base":expected_base,
+    let mut overview = json!({"draft_sha256":expected_draft,"graph_output":output,"graph_base":expected_base,
         "save_review":save_review.data,"source_output":source,
         "source_base":source_revision.as_deref().unwrap_or("absent"),"source_review":source_review,
         "project_config_revision":config_revision,"project_model":config.as_ref().and_then(|value| value["model"].as_str()),
@@ -1655,6 +2190,15 @@ pub(super) fn delivery_plan<B: Backend>(app: &Application<B>, draft: &Path, expe
         "graph_data_factory":graph_data.map(|data| data.factory.as_str()),"graph_data_matches_project":matches_data,
         "losses":graph.objectives,"training_declared":graph.training.is_some(),"supervision_reference":graph.supervision,
         "draft_rule_count":graph.nodes.iter().flat_map(|node| node.draft_rules.values()).map(Vec::len).sum::<usize>()});
+    if let Some(python) = &graph.runtime_python {
+        overview["runtime_python"] = json!(python);
+    }
+    if contracts::behavior_sources(&graph).next().is_some() {
+        overview["protection_required"] = json!(true);
+    }
+    if !graph.transfer_evidence.is_empty() {
+        overview["transfer_evidence"] = json!(graph.transfer_evidence);
+    }
     let revision = match crate::domain::input::content_revision(&overview) {
         Ok(value) => value, Err(error) => return fail("GRAPH_PLAN_INVALID", error),
     };
@@ -1707,7 +2251,8 @@ pub(super) fn save<B: Backend>(app: &Application<B>, draft: &Path, expected_draf
     let base_revision = base.as_ref().map(|bytes| super::scaffold::sha256_bytes(bytes)).unwrap_or_else(|| "absent".to_owned());
     if base_revision != expected_base { return fail_save("GRAPH_BASE_CONFLICT", "图文件已变化；请重新打开并合并。".to_owned()); }
     let mut structural = plan(draft, expected_draft);
-    if structural.diagnostics.iter().any(|item| item.code == "GRAPH_CONFLICT" || item.code == "GRAPH_READ_FAILED") {
+    if structural.diagnostics.iter().any(|item| matches!(item.code.as_str(),
+        "GRAPH_CONFLICT" | "GRAPH_READ_FAILED" | "GRAPH_CONTRACT_INVALID" | "GRAPH_CONTRACT_VIOLATION")) {
         structural.operation = "graph_save".into(); return structural;
     }
     let proposal = json!({"version":1,"project_root":root,"output":output,"base_revision":base_revision,
@@ -1747,8 +2292,8 @@ pub(super) fn save<B: Backend>(app: &Application<B>, draft: &Path, expected_draf
 // Staged delivery intentionally does not claim a cross-file atomic commit.
 // The private journal preserves reviewed inputs before the first write; a
 // resume checks actual pre/post identities instead of trusting a progress flag.
-pub(super) fn delivery_start<B: Backend>(app: &Application<B>, draft: &Path, expected: &str,
-    output: &str, base: &str, source: &str, reviewed: &str) -> Report {
+pub(super) fn delivery_start<B: Backend>(app: &Application<B>, cli: &Cli, draft: &Path, expected: &str,
+    output: &str, base: &str, source: &str, reviewed: &str, protection: &crate::cli::GraphDeliveryProtection) -> Report {
     use super::graph_delivery_journal::{DeliveryJournal, DeliveryJournalStore};
     let failure = |code, message: String| Report::error("graph_delivery", code, message,
         "未开始新提交；检查已有交付记录与项目文件。 ");
@@ -1763,6 +2308,11 @@ pub(super) fn delivery_start<B: Backend>(app: &Application<B>, draft: &Path, exp
         Ok(Some(_)) => return failure("GRAPH_DELIVERY_PENDING", "已有未完成交付，请先恢复。".into()),
         Err(error) => return failure("GRAPH_DELIVERY_JOURNAL", error),
     }
+    match super::graph_delivery_undo::replay_commit(&root,reviewed,output,base,expected,source) {
+        Ok(Some(receipt))=>return Report::ok("graph_delivery",receipt),
+        Ok(None)=>(),
+        Err(error)=>return failure("GRAPH_PLAN_CONFLICT",error),
+    }
     let review = delivery_plan(app, draft, expected, output, base, source);
     if !review.success() { let mut result = review; result.operation = "graph_delivery".into(); return result; }
     if review.data["plan_revision"] != reviewed {
@@ -1771,6 +2321,58 @@ pub(super) fn delivery_start<B: Backend>(app: &Application<B>, draft: &Path, exp
     let plan = &review.data["plan"];
     if plan["source_review"]["status"] != "success" {
         return failure("GRAPH_SOURCE_INVALID", "源码生成预览未成功；请先修正图。".into());
+    }
+    let mut protection_record = None;
+    let transfer: Vec<_> = plan["transfer_evidence"].as_array().into_iter().flatten().cloned().collect();
+    if !transfer.is_empty() && transfer.iter().any(|source| protection.knowledge_config.as_deref()
+        .is_none_or(|config| crate::ai::verify_transfer_reference(config,source).is_err())) {
+        return failure("GRAPH_TRANSFER_SOURCE_REVIEW", "已迁移子图的来源授权需要重新确认。".into());
+    }
+    if plan["protection_required"] == true {
+        let checks: Vec<_> = plan["source_review"]["data"]["contract_review"].as_array().into_iter().flatten()
+            .filter(|item| item["phase"] == "captured_forward" && item["mode"] == "required").collect();
+        for check in &checks {
+            if let Some(citation) = check["evidence"].get("citation") {
+                let status = protection.knowledge_config.as_deref().filter(|path| path.is_absolute())
+                    .ok_or("knowledge_config_required").and_then(|config| crate::ai::verify_citation(config, citation));
+                if let Err(reason) = status {
+                    let mut report = failure("GRAPH_PROTECTION_SOURCE_REVIEW", "运行保护条件的规范需要重新确认。".into());
+                    report.data = json!({"protection":check["id"],"source_status":reason});
+                    return report;
+                }
+            }
+        }
+        let Some((snapshot, input_digest)) = protection.protection_snapshot.as_deref().zip(protection.protection_input_sha256.as_deref()) else {
+            return failure("GRAPH_PROTECTION_INPUT_REQUIRED", "交付前需要用捕获的项目批次确认运行保护条件。".into());
+        };
+        let config_revision = plan["project_config_revision"].as_str().unwrap_or("absent");
+        let measured = draft_probe(app, cli, draft, expected, Some(snapshot), Some(input_digest), None, None,
+            config_revision, false, None, &[], None, None, None);
+        let observations = measured.data["contract_review"].as_array();
+        if !measured.success() || checks.is_empty() || !checks.iter().all(|check| {
+            observations.is_some_and(|rows| rows.iter().any(|item| item["id"] == check["id"] && item["status"] == "passed"))
+        }) {
+            let mut report = failure("GRAPH_PROTECTION_FAILED", "候选没有通过已声明的运行保护条件。".into());
+            report.data = json!({"protection_report":measured});
+            return report;
+        }
+        let mut local_files = BTreeMap::new();
+        for value in measured.data["observed_factories"].as_object().into_iter().flat_map(|files| files.values()) {
+            let (Some(path), Some(digest)) = (value["path"].as_str(), value["sha256"].as_str()) else { continue; };
+            let path = root.join(path);
+            if !path.starts_with(&root) || delivery_file_revision(&path, 16 * 1024 * 1024).as_deref().ok() != Some(digest) {
+                return failure("GRAPH_PROTECTION_SOURCE_CHANGED", "实际加载的组件在试跑后变化。".into());
+            }
+            local_files.insert(path,digest.to_owned());
+        }
+        protection_record = Some(super::graph_delivery_journal::Protection {
+            input: input_digest.to_owned(),
+            observations: json!({"checks":measurements(observations),"runtime":measured.data["runtime"],
+                "source_sha256":measured.data["draft_source_sha256"],"seed":measured.data["initialization_seed_decimal"]}),
+            local_files,
+            citations: checks.iter().filter_map(|check| check["evidence"].get("citation").cloned()).collect(),
+            knowledge_config: protection.knowledge_config.clone(),
+        });
     }
     let Some(source_after) = plan["source_review"]["data"]["source_sha256"].as_str() else {
         return failure("GRAPH_PLAN_INVALID", "缺少源码目标摘要。".into());
@@ -1797,6 +2399,9 @@ pub(super) fn delivery_start<B: Backend>(app: &Application<B>, draft: &Path, exp
     let mut candidate = current.unwrap_or_else(|| json!({"schema_version":1,"model":model,
         "batch":null,"batch_binding":null,"model_injections":{}}));
     candidate["model"] = json!(model); candidate["model_params"] = json!({}); candidate["model_injections"] = json!({});
+    if let Some(python) = &graph.runtime_python {
+        candidate["runtime_python"] = json!(python);
+    }
     if let Some(data) = &graph.data {
         candidate["batch"] = json!(data.factory); candidate["batch_binding"] = json!(data.binding); candidate["batch_params"] = json!(data.params);
     }
@@ -1807,9 +2412,19 @@ pub(super) fn delivery_start<B: Backend>(app: &Application<B>, draft: &Path, exp
     let journal = DeliveryJournal { version: 1, project_root: root.clone(), graph_file: output.to_owned(),
         graph_before: base.to_owned(), graph_after: expected.to_owned(), graph_contents: contents,
         source_file: source.to_owned(), source_before: source_before.to_owned(), source_after: source_after.to_owned(),
-        config_before: config_before.to_owned(), config_after, include_data: graph.data.is_some(), reviewed_plan: reviewed.to_owned() };
+        config_before: config_before.to_owned(), config_after, include_data: graph.data.is_some(),
+        reviewed_plan: reviewed.to_owned(), protection: protection_record, transfer_evidence: transfer,
+        transfer_config: protection.knowledge_config.clone() };
+    if let Err(error) = super::graph_delivery_undo::capture(&root, &journal) {
+        return failure("GRAPH_DELIVERY_UNDO_CAPTURE", error);
+    }
     if let Err(error) = store.create(&journal) { return failure("GRAPH_DELIVERY_JOURNAL", error); }
-    delivery_continue(app, &root, &store, &journal)
+    delivery_continue(app, &root, &store, &journal, false)
+}
+
+fn measurements(checks: Option<&Vec<Value>>) -> Vec<Value> {
+    checks.into_iter().flatten().filter(|check| check["phase"] == "captured_forward")
+        .map(|check| json!({"id":check["id"],"status":check["status"],"actual":check["actual"]})).collect()
 }
 
 pub(super) fn delivery_resume<B: Backend>(app: &Application<B>, expected_plan: Option<&str>) -> Report {
@@ -1826,7 +2441,7 @@ pub(super) fn delivery_resume<B: Backend>(app: &Application<B>, expected_plan: O
     if expected_plan.is_some_and(|expected| expected != journal.reviewed_plan) {
         return failure("GRAPH_DELIVERY_CONFLICT", "待恢复记录已变化，请重新审核。".into());
     }
-    delivery_continue(app, &root, &store, &journal)
+    delivery_continue(app, &root, &store, &journal, true)
 }
 
 fn delivery_file_revision(path: &Path, limit: u64) -> Result<String, String> {
@@ -1874,7 +2489,14 @@ pub(super) fn delivery_status<B: Backend>(app: &Application<B>) -> Report {
         _ => return failure("项目元数据目录不可读取或不是普通目录。".into()),
     }
     let store = match DeliveryJournalStore::lock(&root) { Ok(value) => value, Err(error) => return failure(error) };
-    let journal = match store.load() { Ok(Some(value)) => value, Ok(None) => return Report::ok("graph_delivery_status", json!({"pending":false})), Err(error) => return failure(error) };
+    let journal = match store.load() {
+        Ok(Some(value)) => value,
+        Ok(None) => return match super::graph_delivery_undo::baseline(&root) {
+            Ok(baseline) => Report::ok("graph_delivery_status", json!({"pending":false,"baseline":baseline})),
+            Err(error) => failure(error),
+        },
+        Err(error) => return failure(error),
+    };
     let classify = |actual: Result<String, String>, before: &str, after: &str| -> Value {
         match actual {
             Ok(value) if value == after => json!({"state":"target","revision":value}),
@@ -1895,13 +2517,30 @@ pub(super) fn delivery_status<B: Backend>(app: &Application<B>) -> Report {
 }
 
 fn delivery_continue<B: Backend>(app: &Application<B>, root: &Path, store: &super::graph_delivery_journal::DeliveryJournalStore,
-    journal: &super::graph_delivery_journal::DeliveryJournal) -> Report {
+    journal: &super::graph_delivery_journal::DeliveryJournal, resuming: bool) -> Report {
     use std::io::Write as _;
     let failure = |stage: &str, message: String| {
         let mut report = Report::error("graph_delivery", "GRAPH_DELIVERY_PARTIAL", message,
             "交付可能部分完成；记录已保留。核查冲突后使用 graph-delivery-resume。 ");
         report.data = json!({"committed":false,"stage":stage,"journal_retained":true,"plan_revision":journal.reviewed_plan}); report
     };
+    if let Some(protection) = &journal.protection {
+        if protection.local_files.iter().any(|(file, expected)| {
+            !file.canonicalize().is_ok_and(|file| file.starts_with(root))
+                || delivery_file_revision(file, 16 * 1024 * 1024).as_ref().ok() != Some(expected)
+        }) {
+            return failure("protection", "保护检查所用的运行源码发生变化；重新测量前停止交付。".into());
+        }
+        if resuming && protection.citations.iter().any(|citation| {
+            protection.knowledge_config.as_deref().is_none_or(|config| crate::ai::verify_citation(config,citation).is_err())
+        }) {
+            return failure("protection", "保护检查引用已变化；重新确认来源前停止恢复。".into());
+        }
+    }
+    if resuming && journal.transfer_evidence.iter().any(|source| journal.transfer_config.as_deref()
+        .is_none_or(|config| crate::ai::verify_transfer_reference(config,source).is_err())) {
+        return failure("protection", "子图迁移授权已变化；复核来源后再恢复。".into());
+    }
     let graph_path = root.join(&journal.graph_file);
     let source_path = root.join(&journal.source_file);
     let actual = match delivery_file_revision(&graph_path, 128 * 1024) { Ok(value) => value, Err(error) => return failure("graph", error) };
@@ -1943,9 +2582,13 @@ fn delivery_continue<B: Backend>(app: &Application<B>, root: &Path, store: &supe
         || app.project_config.load(root).ok().flatten().and_then(|value| crate::domain::input::content_revision(&value).ok()).as_deref() != Some(&journal.config_after) {
         return failure("verify", "最终状态已变化；交付结果未确认。".into());
     }
+    if let Err(error) = super::graph_delivery_undo::delivered(root, &journal.reviewed_plan) {
+        return failure("undo", error);
+    }
     if let Err(error) = store.finish(journal) { return failure("journal", error); }
     Report::ok("graph_delivery", json!({"committed":true,"plan_revision":journal.reviewed_plan,
         "graph_sha256":journal.graph_after,"source_sha256":journal.source_after,"config_revision":journal.config_after,
-        "include_data":journal.include_data,"runtime_verified":false,
+        "include_data":journal.include_data,"runtime_verified":journal.protection.is_some(),
+        "protection":journal.protection.as_ref().map(|record| json!({"input_sha256":record.input,"observations":record.observations})),
         "note":"图、源码及项目绑定已完成分阶段条件提交；不是单个原子事务。训练和监督未自动启用。"}))
 }

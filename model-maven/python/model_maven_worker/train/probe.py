@@ -90,6 +90,9 @@ def training_probe_with_source_evidence(runtime, model, request):
             # Include project optimizer implementation in the same source
             # evidence as the batch and step before any update is attempted.
             runtime.entrypoint(request["optimizer_factory"])
+        scheduler = getattr(model, "_model_maven_scheduler", None)
+        if request.get("training_mode", "managed-step") == "managed-step" and scheduler:
+            runtime.entrypoint(scheduler["factory"])
     before = runtime.source_manifest(request["project_root"])
 
     def attach_evidence(target):

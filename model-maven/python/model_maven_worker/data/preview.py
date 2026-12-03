@@ -306,9 +306,34 @@ def run_preview_operation(request, torch_module, resolve_entrypoint, source_mani
         "transform_observations": transform_observations,
         # Bounded, value-free structure for the terminal report. HTML remains
         # the full artifact and may also include labels or sample identifiers.
+        "batch_fields": _batch_fields(samples[0])
+        if sample_interpretation == "whole_factory_output_batch_axis_unknown" and samples and renderer == "builtin.summary" else None,
         "structure_summaries": [_structure_summary(sample) for sample in samples[:3]]
         if renderer == "builtin.summary" else [],
     }
+
+
+def _batch_fields(value):
+    """Describe named tensor fields in a batch envelope without returning values."""
+    if not isinstance(value, dict):
+        return {"inputs": {}, "targets": {}}
+    from torch import Tensor
+
+    def fields(scope):
+        if not isinstance(scope, dict):
+            return {}
+        result = {}
+        for key, tensor in list(scope.items())[:256]:
+            if isinstance(key, str) and len(key) <= 128 and all(part.isidentifier() for part in key.split('.')) and isinstance(tensor, Tensor):
+                result[key] = {
+                    "shape": [int(axis) for axis in tensor.shape],
+                    "dtype": str(tensor.dtype).removeprefix("torch."),
+                }
+        return result
+
+    loss = value.get("loss_inputs")
+    targets = loss.get("targets") if isinstance(loss, dict) else None
+    return {"inputs": fields(value.get("kwargs")), "targets": fields(targets)}
 
 
 def _split_preview_batch(value, count):

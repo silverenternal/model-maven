@@ -8,6 +8,16 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Protection {
+    pub input: String,
+    pub observations: serde_json::Value,
+    pub local_files: std::collections::BTreeMap<PathBuf, String>,
+    pub citations: Vec<serde_json::Value>,
+    pub knowledge_config: Option<PathBuf>,
+}
+
 const JOURNAL_LIMIT: u64 = 512 * 1024;
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -26,6 +36,12 @@ pub(super) struct DeliveryJournal {
     pub config_after: String,
     pub include_data: bool,
     pub reviewed_plan: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub protection: Option<Protection>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub transfer_evidence: Vec<serde_json::Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transfer_config: Option<PathBuf>,
 }
 
 fn digest(value: &str) -> bool {
@@ -43,6 +59,14 @@ impl DeliveryJournal {
             || !revision(&self.source_before) || !revision(&self.config_before)
             || !digest(&self.graph_after) || !digest(&self.source_after) || !digest(&self.config_after)
             || !digest(&self.reviewed_plan) || self.graph_contents.len() > 128 * 1024
+            || self.transfer_evidence.len() > 8 || !self.transfer_evidence.iter().all(crate::ai::validate_transfer_reference)
+            || self.transfer_config.as_ref().is_some_and(|config|!config.is_absolute())
+            || self.protection.as_ref().is_some_and(|record| {
+                !digest(&record.input) || record.local_files.len() > 48 || record.citations.len() > 64
+                    || record.local_files.iter().any(|(file, revision)| !file.starts_with(root) || !digest(revision))
+                    || record.knowledge_config.as_ref().is_some_and(|file| !file.is_absolute())
+                    || !record.citations.iter().all(crate::ai::valid_citation)
+            })
             || super::scaffold::sha256_bytes(self.graph_contents.as_bytes()) != self.graph_after {
             return Err("图交付记录无效；保留记录，不修改项目文件。".into());
         }

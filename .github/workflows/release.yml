@@ -31,10 +31,6 @@ jobs:
         with:
           node-version: '22'
           architecture: ${{ matrix.arch }}
-      - name: Build embedded WebUI bundle
-        run: |
-          npm --prefix web ci --foreground-scripts
-          npm --prefix web run build
       - name: Build binaries
         env:
           MODEL_MAVEN_BUILD_REVISION: ${{ github.sha }}
@@ -110,4 +106,4 @@ jobs:
           pattern: '*'
           path: release
           merge-multiple: true
-      - run: python model-maven/scripts/verify_npm_platforms.py release
+      - run: python model-maven/scripts/verify_npm_platforms.py release --verify-agent

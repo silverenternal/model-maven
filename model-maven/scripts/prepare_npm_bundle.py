@@ -245,6 +245,7 @@ def main():
             if not (notices / "inventory.json").is_file():
                 parser.error("third-party notices must contain inventory.json")
             shutil.copytree(notices, stage / "THIRD_PARTY_NOTICES")
+            shutil.copy2(ROOT / "web" / "embedded" / "LICENSES.txt", stage / "THIRD_PARTY_NOTICES" / "Web.txt")
             (stage / "README.md").write_text(f"# Model-Maven {args.platform}\n\nNative binaries used by the Model-Maven npm launcher.\n")
         shutil.copy2(ROOT / "LICENSE", stage / "LICENSE")
         # Both independently staged package kinds carry the same identity so

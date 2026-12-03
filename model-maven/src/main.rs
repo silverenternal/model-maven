@@ -1,9 +1,13 @@
 mod adapters;
+mod agent_api;
+mod ai;
 mod app;
 mod cli;
 mod domain;
 mod ports;
 pub mod presentation;
+mod web;
+mod workspace_api;
 
 use adapters::exports::FileArtifactExporter;
 use adapters::previews::FilePreviewStore;
@@ -367,6 +371,220 @@ fn main() -> ExitCode {
     #[cfg(any(unix, windows))]
     let _early_interrupt = PythonBackend::prepare_interrupt_handling();
     let raw_args = std::env::args_os().collect::<Vec<_>>();
+    if raw_args.get(1).is_some_and(|arg|arg=="ai-newera-job") {
+        let [directory,config,id]=&raw_args[2..] else {return ExitCode::from(2)};
+        let Some(id)=id.to_str() else {return ExitCode::from(2)};
+        println!("{}",ai::run_newera_job(Path::new(directory),Path::new(config),id));
+        return ExitCode::SUCCESS;
+    }
+    if raw_args.get(1).is_some_and(|arg|arg=="ai-task-evidence-jobs") {
+        let [directory,config,task,extra @ ..]=&raw_args[2..] else {return ExitCode::from(2)};
+        let Some(task)=task.to_str() else {return ExitCode::from(2)};
+        let id=match extra {[]=>None,[id]=>id.to_str(),_=>return ExitCode::from(2)};
+        println!("{}",ai::task_evidence_jobs(Path::new(directory),Path::new(config),task,id));
+        return ExitCode::SUCCESS;
+    }
+    if raw_args.get(1).is_some_and(|argument| argument == "ai-newera-knowledge") {
+        let [action, flag, path] = &raw_args[2..] else { return ExitCode::from(2) };
+        let Some(action) = action.to_str() else { return ExitCode::from(2) };
+        if flag != "--config" || !Path::new(path).is_absolute() {
+            return ExitCode::from(2);
+        }
+        let result = ai::newera_knowledge(Path::new(path), action);
+        println!("{result}");
+        return if matches!(result["status"].as_str(), Some("ready" | "activated")) {
+            ExitCode::SUCCESS
+        } else {
+            ExitCode::FAILURE
+        };
+    }
+    if raw_args.get(1).is_some_and(|argument| argument == "ai-task-journal") {
+        let [action, path] = &raw_args[2..] else { return ExitCode::from(2) };
+        if !matches!(action.to_str(), Some("read" | "write")) {
+            return ExitCode::from(2);
+        }
+        let result = ai::task_journal(Path::new(path), action == "write");
+        println!("{result}");
+        return if result["status"] == "ready" { ExitCode::SUCCESS } else { ExitCode::FAILURE };
+    }
+    if raw_args.get(1).is_some_and(|arg| arg == "ai-experiment-evaluate") {
+        if raw_args.len()!=2 { return ExitCode::from(2); }
+        println!("{}", ai::evaluate_experiment());
+        return ExitCode::SUCCESS;
+    }
+    if raw_args.get(1).is_some_and(|arg| arg == "ai-provider-models") {
+        let [endpoint] = &raw_args[2..] else { return ExitCode::from(2) };
+        let Some(endpoint) = endpoint.to_str() else { return ExitCode::from(2) };
+        println!("{}", ai::local_provider_models(endpoint));
+        return ExitCode::SUCCESS;
+    }
+    if raw_args.get(1).is_some_and(|arg| arg == "ai-task-source-impact") {
+        let [directory] = &raw_args[2..] else { return ExitCode::from(2) };
+        println!("{}", ai::task_source_impact(Path::new(directory)));
+        return ExitCode::SUCCESS;
+    }
+    if raw_args.get(1).is_some_and(|arg| arg == "ai-task-facts") {
+        if raw_args.len() != 2 { return ExitCode::from(2) }
+        println!("{}", ai::task_fingerprints());
+        return ExitCode::SUCCESS;
+    }
+    if raw_args.get(1).is_some_and(|arg| arg == "ai-task-dispatch") {
+        let [action, directory, id] = &raw_args[2..] else { return ExitCode::from(2) };
+        let Some((action,id)) = action.to_str().zip(id.to_str()) else { return ExitCode::from(2) };
+        println!("{}", ai::task_dispatch(Path::new(directory), id, action));
+        return ExitCode::SUCCESS;
+    }
+    if raw_args.get(1).is_some_and(|arg| arg == "ai-task-trace") {
+        let [action, directory, id] = &raw_args[2..] else { return ExitCode::from(2) };
+        let Some((action,id)) = action.to_str().zip(id.to_str()) else { return ExitCode::from(2) };
+        if !matches!(action,"read"|"review") { return ExitCode::from(2); }
+        println!("{}",ai::task_trace(Path::new(directory),id,action=="review"));
+        return ExitCode::SUCCESS;
+    }
+    if raw_args.get(1).is_some_and(|arg| arg == "ai-task-decisions") {
+        let [action, directory, id, extra @ ..] = &raw_args[2..] else { return ExitCode::from(2) };
+        let Some((action,id)) = action.to_str().zip(id.to_str()) else { return ExitCode::from(2) };
+        let argument = match extra {
+            [] if action != "read" => None,
+            [graph] if action == "read" => graph.to_str(),
+            _ => return ExitCode::from(2),
+        };
+        println!("{}", ai::task_decisions(Path::new(directory), id, action, argument));
+        return ExitCode::SUCCESS;
+    }
+    if raw_args.get(1).is_some_and(|arg| arg == "ai-task-review") {
+        let result = match &raw_args[2..] {
+            [action, directory, task] if action == "save" => {
+                task.to_str().map(|id| ai::task_review(Path::new(directory), id, None))
+            }
+            [action, directory, task, digest] if action == "read" => {
+                task.to_str().zip(digest.to_str()).map(|(id, sha)| ai::task_review(Path::new(directory), id, Some(sha)))
+            }
+            _ => None,
+        };
+        let Some(result) = result else { return ExitCode::from(2) };
+        println!("{result}");
+        return if result["status"] == "ready" { ExitCode::SUCCESS } else { ExitCode::FAILURE };
+    }
+    if raw_args.get(1).is_some_and(|arg| arg == "ai-task-execution") {
+        let [action, directory, task, extra @ ..] = &raw_args[2..] else { return ExitCode::from(2) };
+        let Some((action,task))=action.to_str().zip(task.to_str()) else { return ExitCode::from(2) };
+        let Some(extra)=extra.iter().map(|part| part.to_str().map(str::to_owned)).collect::<Option<Vec<_>>>()
+            else { return ExitCode::from(2) };
+        println!("{}",ai::task_execution(action,Path::new(directory),task,&extra));
+        return ExitCode::SUCCESS;
+    }
+    if raw_args.get(1).is_some_and(|argument| argument == "ai-newera-experience") {
+        let [action, config_flag, config, input_flag, input] = &raw_args[2..] else {
+            return ExitCode::from(2);
+        };
+        let Some(action) = action.to_str() else { return ExitCode::from(2) };
+        if config_flag != "--config" || input_flag != "--input" || !Path::new(config).is_absolute()
+            || !Path::new(input).is_absolute() {
+            return ExitCode::from(2);
+        }
+        let result = ai::newera_experience(Path::new(config), action, Path::new(input));
+        println!("{result}");
+        return if matches!(result["status"].as_str(), Some("ready" | "found" | "no_matches" | "published" | "already_published" | "withdrawn")) {
+            ExitCode::SUCCESS
+        } else {
+            ExitCode::FAILURE
+        };
+    }
+    if raw_args.get(1).is_some_and(|argument| argument == "ai-newera-scope" || argument == "ai-newera-revalidate") {
+        let operation = &raw_args[1];
+        let result = match &raw_args[2..] {
+            [flag, path] if operation == "ai-newera-scope" && flag == "--config" && Path::new(path).is_absolute() =>
+                ai::newera_scope(Path::new(path)),
+            [flag, path, receipt_flag, receipt] if operation == "ai-newera-revalidate"
+                && flag == "--config" && receipt_flag == "--receipt"
+                && Path::new(path).is_absolute() && Path::new(receipt).is_absolute() =>
+                ai::revalidate_newera(Path::new(path), Path::new(receipt)),
+            _ => return ExitCode::from(2),
+        };
+        println!("{result}");
+        return if matches!(result["status"].as_str(), Some("configured" | "ready")) {
+            ExitCode::SUCCESS
+        } else {
+            ExitCode::FAILURE
+        };
+    }
+    if raw_args.get(1).is_some_and(|argument| argument == "ai-newera-check") {
+        let [flag, path] = &raw_args[2..] else {
+            eprintln!("Usage: m-model ai-newera-check --config ABSOLUTE_PATH");
+            return ExitCode::from(2);
+        };
+        if flag != "--config" || !Path::new(path).is_absolute() {
+            eprintln!("Usage: m-model ai-newera-check --config ABSOLUTE_PATH");
+            return ExitCode::from(2);
+        }
+        let result = ai::check_newera(Path::new(path));
+        println!("{result}");
+        return if result["status"] == "ready" {
+            ExitCode::SUCCESS
+        } else {
+            ExitCode::FAILURE
+        };
+    }
+    if raw_args.get(1).is_some_and(|argument| argument == "ai-task-turn") {
+        let [action, directory, task, tail @ ..] = &raw_args[2..] else { return ExitCode::from(2) };
+        let Some((action, task)) = action.to_str().zip(task.to_str()) else { return ExitCode::from(2) };
+        let argument = match tail { [] => None, [id] => id.to_str(), _ => return ExitCode::from(2) };
+        println!("{}", ai::task_turn(Path::new(directory), task, action, argument));
+        return ExitCode::SUCCESS;
+    }
+    if raw_args.get(1).is_some_and(|argument| argument == "ai-tool-catalog") {
+        let [raw] = &raw_args[2..] else { return ExitCode::from(2) };
+        let Some(catalog) = raw.to_str().and_then(ai::tool_catalog) else {
+            return ExitCode::from(2);
+        };
+        println!("{catalog}");
+        return ExitCode::SUCCESS;
+    }
+    if raw_args.get(1).is_some_and(|argument| argument == "ai-mcp") {
+        let (profile, options) = match &raw_args[2..] {
+            [flag, raw, rest @ ..] if flag == "--tool-profile" => {
+                let Some(raw) = raw.to_str() else { return ExitCode::from(2) };
+                (Some(raw), rest)
+            }
+            rest => (None, rest),
+        };
+        let (tool_config,options) = match options {
+            [flag,path,rest @ ..] if flag=="--local-tools" && Path::new(path).is_absolute()=>
+                (Some(PathBuf::from(path)),rest),
+            rest=>(None,rest),
+        };
+        let (config,rest) = match options {
+            [flag, path, rest @ ..] if flag == "--newera-config" && Path::new(path).is_absolute() =>
+                (Some(PathBuf::from(path)),rest),
+            rest => (None,rest),
+        };
+        let (evidence,rest)=match rest {
+            [flag,path,rest @ ..] if flag=="--evidence-state" && Path::new(path).is_absolute() && config.is_some()=>
+                (Some(PathBuf::from(path)),rest),
+            rest=>(None,rest),
+        };
+        let execution = match rest {
+            [] => None,
+            [flag, directory, task, ticket, graph] if flag == "--task-state" && Path::new(directory).is_absolute() => {
+                let (Some(task),Some(ticket),Some(graph))=(task.to_str(),ticket.to_str(),graph.to_str()) else {
+                    return ExitCode::from(2);
+                };
+                Some(ai::ExecutionHost {directory:PathBuf::from(directory),task:task.into(),ticket:ticket.into(),graph:graph.into()})
+            }
+            _ => {
+                eprintln!("Usage: m-model ai-mcp [--local-tools ABSOLUTE_PATH] [--newera-config ABSOLUTE_PATH] [--task-state DIRECTORY TASK TICKET GRAPH]");
+                return ExitCode::from(2);
+            }
+        };
+        return match ai::serve(config,execution,evidence,profile,tool_config) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(error) => {
+                eprintln!("Model-Maven AI tools: {error}");
+                ExitCode::FAILURE
+            }
+        };
+    }
     if raw_args.len() == 2 && raw_args[1] == "--build-source-revision" {
         println!("{}", option_env!("MODEL_MAVEN_BUILD_REVISION").unwrap_or("unknown"));
         return ExitCode::SUCCESS;
@@ -494,9 +712,41 @@ fn main() -> ExitCode {
                 "project.recipe_layer_edit_plan_v1",
                 "project.recipe_layer_cross_copy_plan_v1",
                 "project.graph_topology_plan_v1",
+                "ai.canvas_mcp_v1",
+                "ai.canvas_batch_v1",
+                "ai.project_settings_v1",
+                "ai.newera_evidence_v1",
+                "ai.newera_design_evidence_v1",
+                "ai.newera_project_evidence_v1",
+                "ai.canvas_alternatives_v1",
+                "ai.newera_experience_v1",
+                "ai.experience_subgraph_v1",
+                "ai.experience_adaptation_v1",
+                "ai.project_contracts_v1",
+                "ai.task_journal_v1",
+                "ai.external_agent_v1",
+                "ai.task_facts_v1",
+                "ai.task_review_v1",
+                "ai.task_execution_v1",
+                "ai.runtime_component_catalog_v1",
+                "ai.task_turn_v1",
+                "ai.local_ollama_v1",
+                "ai.reinforcement_rollout_v1",
+                "ai.source_output_contracts_v1",
+                "ai.source_fixture_repair_v1",
+                "ai.task_dispatch_v1",
+                "ai.task_decisions_v1",
+                "ai.task_trace_v1",
+                "ai.project_tools_v1",
+                "project.graph_delivery_undo_v1",
+                "ai.newera_knowledge_v1",
+                "ai.task_evidence_v1",
+                "ai.task_evidence_jobs_v1",
+                "ai.newera_check_v1",
                 "project.graph_edit_batch_plan_v1",
                 "project.graph_boundary_annotations_v1",
                 "project.graph_data_objectives_v1",
+                "project.graph_runtime_python_v1",
                 "project.graph_edit_group_copy_v1",
                 "project.graph_edit_group_set_v1",
                 "project.graph_runtime_containers_v1",
@@ -504,6 +754,16 @@ fn main() -> ExitCode {
                 "project.graph_edit_settings_v1",
                 "project.graph_generate_replace_v1",
                 "project.graph_draft_replay_v1",
+                "project.graph_draft_checkpoint_diagnostic_v1",
+                "project.graph_draft_invariance_v1",
+                "project.graph_behavior_contracts_v1",
+                "project.graph_draft_candidate_v1",
+                "project.graph_draft_trial_one_v1",
+                "project.graph_draft_captured_trial_v1",
+                "project.graph_evidence_contracts_v1",
+                "project.graph_impact_v1",
+                "project.graph_heldout_comparison_v1",
+                "project.graph_draft_batch_v1",
                 "project.graph_import_scaffold_preview_v1",
                 "project.graph_import_editable_layers_v1",
                 "project.graph_import_project_data_v1",
@@ -526,6 +786,8 @@ fn main() -> ExitCode {
                 "project.graph_reorder_after_v1",
                 "project.graph_declared_shapes_v1",
                 "project.graph_port_dtype_v1",
+                "project.graph_output_metrics_v1",
+                "project.graph_parameter_groups_v1",
                 "project.graph_training_step_v1",
                 "project.graph_training_modes_v1",
                 "project.graph_supervision_reference_v1",
@@ -612,6 +874,8 @@ fn main() -> ExitCode {
                 "edit.source_factory_device_v1",
                 "runtime.torch_layer_catalog_v1",
                 "runtime.operator_catalog_v1",
+                "runtime.optimizer_catalog_v1",
+                "runtime.scheduler_catalog_v1",
                 "edit.variant_device_policy_v1",
                 "edit.variant_layer_rng_v1",
                 "edit.variant_base_rng_v1",
@@ -654,6 +918,7 @@ fn main() -> ExitCode {
                 "edit.conditional_source_project_manifest",
                 "layer.builtin_catalog",
                 "workspace.authorization_identity_v1",
+                "workspace.shared_graph_v1",
             ]
             .into_iter()
             .map(|name| (name, true))
@@ -705,6 +970,45 @@ fn main() -> ExitCode {
         display(&report, cli.json);
         return ExitCode::from(report.exit_code() as u8);
     }
+    if let Some(Command::Agent { command }) = cli.command.as_ref() {
+        return agent_api::command(&cli, command);
+    }
+    if let Some(Command::Mcp { command: McpCommand::Codex { project, grant, args } }) = cli.command.as_ref() {
+        return agent_api::launch_codex(&cli, project.as_deref(), grant.as_deref(), args).unwrap_or_else(|error| {
+            eprintln!("Could not start Codex for this project: {error}");
+            ExitCode::FAILURE
+        });
+    }
+    if let Some(Command::Mcp { command: McpCommand::Serve { project, grant } }) = cli.command.as_ref() {
+        return match agent_api::serve(&cli, project.as_deref(), grant.as_deref()) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(error) => {
+                eprintln!("Model Maven MCP: {error}");
+                ExitCode::FAILURE
+            }
+        };
+    }
+    if let Some(Command::Web { project, port, task, no_open }) = cli.command.as_ref() {
+        return match web::serve(&cli, project.as_deref(), *port, task.as_deref(), !no_open) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(error) => {
+                let report = Report::error("web", "WORKBENCH_START_FAILED", error.to_string(), "");
+                display(&report, cli.json);
+                ExitCode::from(report.exit_code() as u8)
+            }
+        };
+    }
+    if let Some(Command::Workspace { command: WorkspaceCommand::Shared { project } }) = cli.command.as_ref() {
+        let result = std::env::current_dir().and_then(|current| {
+            workspace_api::Workspace::open(project.as_deref().unwrap_or(&current), &cli)
+        });
+        let report = match result {
+            Ok(workspace) => workspace_api::from_stdin(&workspace),
+            Err(error) => Report::error("workspace", "PROJECT_UNAVAILABLE", error.to_string(), ""),
+        };
+        display(&report, cli.json);
+        return ExitCode::from(report.exit_code() as u8);
+    }
     cli.python_explicit = cli.python.is_some();
     if let Some(Command::Completions { shell }) = cli.command.as_ref() {
         if let Err(error) = presentation::completion::generate_script(shell, &mut io::stdout()) {
@@ -729,7 +1033,7 @@ fn main() -> ExitCode {
     // These handlers do not run the Python worker. Let them report their
     // own configuration errors or help recover a broken environment.
     let environment_independent = matches!(cli.command.as_ref(),
-        Some(Command::Web { .. } | Command::Discover { .. } | Command::Init { .. } | Command::Config { .. } | Command::Runs { .. }
+        Some(Command::Discover { .. } | Command::Init { .. } | Command::Config { .. } | Command::Runs { .. }
             | Command::Assembly { command: AssemblyCommand::Show { config_only: true, .. } }
             | Command::Layer { command: LayerCommand::Catalog }
             | Command::Data { command: DataCommand::CsvTemplate { .. } }
@@ -773,56 +1077,6 @@ fn main() -> ExitCode {
     }
     if cli.python.is_none() && !historical_export {
         cli.python = path_python_executable();
-    }
-    if let Some(Command::Web {
-        host,
-        port,
-        no_open,
-    }) = &cli.command
-    {
-        let executor: presentation::web::CommandExecutor = Arc::new(|parsed_cli, cmd| {
-            let scoped_app = Application {
-                backend: PythonBackend {
-                    executable: parsed_cli.python.clone().unwrap_or_default(),
-                    timeout: Duration::from_secs(parsed_cli.timeout.unwrap_or(30)),
-                    verbose: parsed_cli.verbose,
-                },
-                runtime_capabilities: std::cell::RefCell::new(None),
-                runtime_declarations: std::cell::RefCell::new(None),
-                variants: Box::new(FileVariantStore),
-                runs: Box::new(FileRunStore),
-                exporter: Box::new(FileArtifactExporter),
-                supervisor: Box::new(NativeRunSupervisor),
-                components: Box::new(FileComponentRegistry),
-                scaffolder: Box::new(FileComponentScaffolder),
-                source_edits: Box::new(FileSourceEditStore),
-                project_config: Box::new(FileProjectConfigStore),
-                project_source_writer: Box::new(FileProjectSourceWriter),
-                previews: Box::new(FilePreviewStore),
-            };
-            run_command(&scoped_app, parsed_cli, cmd)
-        });
-        return match presentation::web::serve(
-            &cli,
-            host,
-            *port,
-            !*no_open,
-            executor,
-            Arc::new(FileProjectConfigStore),
-            Arc::new(FileRunStore),
-        ) {
-            Ok(()) => ExitCode::SUCCESS,
-            Err(error) => {
-                let report = Report::error(
-                    "web",
-                    "WEB_SERVER_FAILED",
-                    error,
-                    "检查监听地址或使用 --port 0 自动分配端口。",
-                );
-                display(&report, cli.json);
-                ExitCode::from(report.exit_code() as u8)
-            }
-        };
     }
     let mut app = Application {
         backend: PythonBackend {

@@ -139,6 +139,128 @@ project, roots = json.loads(sys.argv[4])
 check_devices = sys.argv[5] == "1"
 check_layers = sys.argv[6] == "1"
 check_operators = sys.argv[7] == "1"
+check_optimizers = sys.argv[8] == "1"
+check_schedulers = sys.argv[9] == "1"
+scheduler_preview = json.loads(sys.argv[10])
+rollout = json.loads(sys.argv[11])
+
+def gym_training(module, spec):
+    setup = spec["trainer"]
+    env_id = spec["environment"]
+    registration = module.spec(env_id)
+    library, symbol = setup["factory"].split(":", 1)
+    factory = importlib.import_module(library)
+    for part in symbol.split("."):
+        factory = getattr(factory, part)
+    environment = module.make(env_id, render_mode=None)
+    seed = spec["seed"]
+
+    def run(policy, instance, episode_seed, steps, learn):
+        observation, _ = instance.reset(seed=episode_seed)
+        instance.action_space.seed(episode_seed)
+        rewards, endpoint, terminated, truncated = [], None, False, False
+        for _ in range(steps):
+            action = policy.act(observation, deterministic=not learn)
+            if not instance.action_space.contains(action):
+                raise ValueError("trainer returned an action outside the declared space")
+            following, reward, terminated, truncated, info = instance.step(action)
+            if not instance.observation_space.contains(following) or not math.isfinite(float(reward)):
+                raise ValueError("environment returned an invalid transition")
+            if learn:
+                policy.observe(observation, action, float(reward), following, bool(terminated), bool(truncated))
+            observation = following
+            rewards.append(float(reward))
+            if terminated or truncated:
+                value = info.get(spec.get("endpoint_metric"))
+                if type(value) in (int, float) and math.isfinite(value):
+                    endpoint = value
+                break
+        return {"seed": episode_seed, "observed_steps": len(rewards), "return": sum(rewards),
+                "terminated": bool(terminated), "truncated": bool(truncated), "endpoint_value": endpoint,
+                "boundary": "terminated" if terminated else "truncated" if truncated else "budget_exhausted"}
+
+    def state(policy):
+        observe = getattr(policy, "checkpoint", None)
+        if not callable(observe):
+            return None
+        value = observe()
+        packed = json.dumps(value, allow_nan=False, sort_keys=True)
+        return value if len(packed.encode("utf-8")) <= 65536 else None
+
+    try:
+        policy = factory(environment, seed=seed, state=setup.get("state"), **setup.get("params", {}))
+        if not callable(getattr(policy, "act", None)) or not callable(getattr(policy, "observe", None)):
+            return {"status": "unsupported", "next_action": "select_trainer_with_act_and_observe"}
+        before = state(policy)
+        batches, remaining = [], spec["steps"]
+        while remaining:
+            episode = run(policy, environment, (seed + len(batches)) % (2**32), remaining, True)
+            batches.append(episode)
+            remaining -= episode["observed_steps"]
+        trained = state(policy)
+    finally:
+        environment.close()
+    evaluations = []
+    for evaluation_seed in setup["evaluation_seeds"]:
+        if (evaluation_seed - seed) % (2**32) < len(batches):
+            raise ValueError("evaluation seed overlaps an actual training episode")
+        isolated = module.make(env_id, render_mode=None)
+        try:
+            evaluator = factory(isolated, seed=evaluation_seed, state=trained, **setup.get("params", {})) if trained is not None else policy
+            evaluations.append(run(evaluator, isolated, evaluation_seed, setup["evaluation_steps"], False))
+        finally:
+            isolated.close()
+    return {"status":"passed", "profile":"gymnasium-trainer-plugin", "environment":registration.id,
+            "environment_version":registration.version,"runtime_version":str(module.__version__),"trainer":setup["factory"],
+            "training_executed":True,"training_transitions":spec["steps"],"training_episodes":batches,
+            "independent_evaluation":evaluations,"updates_reported":getattr(policy,"updates",None),
+            "endpoint_metric":spec.get("endpoint_metric"),"checkpoint":trained,
+            "state_changed":trained != before if trained is not None and before is not None else None,
+            "state_scope":"trainer_checkpoint_only" if trained is not None else "not_reported"}
+
+def gym_rollout(module, spec):
+    if "trainer" in spec:
+        return gym_training(module, spec)
+    env_id = spec["environment"]
+    registration = module.spec(env_id)
+    environment = module.make(env_id, render_mode=None)
+    max_steps, seed = spec["steps"], spec["seed"]
+    terminal_key = spec.get("endpoint_metric")
+    policy = spec["policy"]
+    rewards, endpoint, terminated, truncated = [], None, False, False
+    try:
+        observation, info = environment.reset(seed=seed)
+        environment.action_space.seed(seed)
+        if not environment.observation_space.contains(observation):
+            raise ValueError("reset observation is outside the declared space")
+        for _ in range(max_steps):
+            action = environment.action_space.sample() if policy["kind"] == "sample_space" else policy["action"]
+            if not environment.action_space.contains(action):
+                raise ValueError("evaluation policy action is outside the declared space")
+            observation, reward, terminated, truncated, info = environment.step(action)
+            if not environment.observation_space.contains(observation) or not math.isfinite(float(reward)):
+                raise ValueError("step returned an invalid observation or reward")
+            rewards.append(float(reward))
+            if terminated or truncated:
+                value = info.get(terminal_key) if terminal_key else None
+                if type(value) in (int, float) and math.isfinite(value):
+                    endpoint = value
+                break
+    finally:
+        environment.close()
+    done = bool(terminated or truncated)
+    return {
+        "status": "passed", "profile": "gymnasium-seeded-policy-rollout",
+        "runtime_version": str(module.__version__), "environment": registration.id,
+        "environment_version": registration.version, "evaluation_policy": policy, "seed": seed,
+        "observed_steps": len(rewards), "budget_steps": max_steps,
+        "proxy_rewards": rewards, "environment_return": sum(rewards),
+        "rollout_boundary": "terminated" if terminated else "truncated" if truncated else "budget_exhausted",
+        "episode_complete": done, "endpoint_metric": terminal_key, "endpoint_value": endpoint,
+        "return_scope": "completed_episode" if done else "observed_episode_prefix",
+        "training_executed": False,
+    }
+
 def parameter_details(parameter):
     info = {"name": parameter.name, "kind": parameter.kind.name,
             "required": parameter.default is inspect.Parameter.empty and parameter.kind not in
@@ -159,6 +281,143 @@ def parameter_details(parameter):
         info["default"] = value
         info["default_available"] = True
     return info
+
+def inspect_schedulers(module):
+    import torch.optim.lr_scheduler as sched
+    bases = tuple(base for base in (getattr(sched, "LRScheduler", None), getattr(sched, "_LRScheduler", None), sched.ReduceLROnPlateau) if base)
+    found = []
+    for name, cls in sorted(vars(module).items()):
+        if not name.isidentifier() or name.startswith("_") or not isinstance(cls, type) or not issubclass(cls, bases) or inspect.isabstract(cls):
+            continue
+        if cls in bases and cls is not sched.ReduceLROnPlateau:
+            continue
+        try:
+            init = list(inspect.signature(cls).parameters.values())
+            if not init or init[0].name != "optimizer":
+                continue
+            options = init[1:]
+            if any(p.name in {"schedulers", "lr_lambda", "scale_fn"} and p.default is inspect.Parameter.empty for p in options):
+                continue
+            if any(p.kind == p.POSITIONAL_ONLY and p.default is p.empty for p in options):
+                continue
+            signature = inspect.signature(cls.step)
+            try:
+                signature.bind(None)
+                event = "update"
+            except TypeError:
+                signature.bind(None, 0.0)
+                event = "metric"
+            fields = [parameter_details(p) for p in options if p.kind in (p.KEYWORD_ONLY, p.POSITIONAL_OR_KEYWORD)]
+            found.append({"name": name, "reference": import_name + ":" + name, "event":event,
+                          "signature":{"status":"observed","parameters":fields,"truncated":False}})
+        except (TypeError, ValueError):
+            continue
+        if len(found) == 512:
+            break
+    return {"status":"observed", "schedulers":found}
+
+def preview_schedule(module, config):
+    import torch
+    if not isinstance(config, dict) or config.get("event") != "update":
+        raise ValueError("only update-based schedules have a deterministic preview")
+    module_name, cls_name = config["factory"].split(":")
+    if module_name != import_name or not cls_name.isidentifier():
+        raise ValueError("preview must refer to an explicitly selected module")
+    catalog = inspect_schedulers(module)
+    if not any(i["reference"] == config["factory"] and i["event"] == "update" for i in catalog["schedulers"]):
+        raise ValueError("not an available update-based scheduler")
+    steps = config["steps"]
+    lrs = config["base_rates"]
+    if type(steps) != int or not 1 <= steps <= 1000 or not isinstance(lrs,list) or not 1 <= len(lrs) <= 64:
+        raise ValueError("preview supports 1–1000 updates, 1–64 parameter groups")
+    if not all(type(lr) in (float, int) and 0 <= lr and math.isfinite(lr) for lr in lrs):
+        raise ValueError("invalid base learning rate")
+    # Use isolated scalar parameter groups; do not import or run the project model.
+    descriptor = config.get("optimizer") or {}
+    factory = descriptor.get("factory") or "torch.optim:AdamW"
+    lib, attr = factory.split(":")
+    optimizer_class = importlib.import_module(lib)
+    for part in attr.split("."):
+        if not part.isidentifier():
+            raise ValueError("invalid optimizer reference")
+        optimizer_class = getattr(optimizer_class, part)
+    if not isinstance(optimizer_class, type) or not issubclass(optimizer_class, torch.optim.Optimizer):
+        raise ValueError("model-dependent optimizer factory: use a training trial for the observed curve")
+    options = dict(descriptor.get("params") or {})
+    first_parameter = next(iter(inspect.signature(optimizer_class).parameters.values()))
+    if first_parameter.name != "params":
+        raise ValueError("optimizer requires the real model: use a training trial for the observed curve")
+    if not descriptor.get("factory") and descriptor.get("weight_decay") is not None:
+        options["weight_decay"] = descriptor["weight_decay"]
+    if "lr" in inspect.signature(optimizer_class).parameters:
+        options["lr"] = lrs[0]
+    groups = [{"params":[torch.nn.Parameter(torch.zeros(()))],"lr":lr} for lr in lrs]
+    opt = optimizer_class(groups, **options)
+    scheduler = getattr(module, cls_name)(opt, **config.get("params", {}))
+    curve = []
+    every = max(1, (steps+31)//32)
+    for index in range(steps+1):
+        if index == 0 or index == steps or index % every == 0:
+            current = [float(g["lr"]) for g in opt.param_groups]
+            if not all(math.isfinite(x) and x>=0 for x in current):
+                raise ValueError("scheduler returned invalid learning rate")
+            curve.append({"update":index,"rates":current})
+        if index < steps:
+            opt.step()
+            scheduler.step()
+    return {"status":"previewed","samples":curve,"steps":steps,"optimizer":factory}
+def inspect_optimizers(module):
+    from torch.optim import Optimizer
+    candidates = sorted((name, cls) for name, cls in vars(module).items()
+                        if isinstance(name, str) and name.isidentifier() and not name.startswith("_")
+                        and len(import_name) + 1 + len(name) <= 240
+                        and isinstance(cls, type) and issubclass(cls, Optimizer) and cls is not Optimizer)
+    optimizers, excluded = [], []
+    for name, cls in candidates[:2048]:
+        reason = None
+        try:
+            step = inspect.unwrap(cls.step)
+            if inspect.isabstract(cls) or cls.step is Optimizer.step:
+                reason = "missing_step_implementation"
+            elif inspect.iscoroutinefunction(step) or inspect.isasyncgenfunction(step) or inspect.isgeneratorfunction(step):
+                reason = "step_requires_iteration"
+            else:
+                # managed-step computes gradients before calling the bound step without arguments.
+                receiver = () if isinstance(inspect.getattr_static(cls, "step"), (staticmethod, classmethod)) else (None,)
+                inspect.signature(cls.step).bind(*receiver)
+        except (TypeError, ValueError):
+            reason = "step_requires_arguments_or_unknown"
+        if reason is None:
+            try:
+                parameters = list(inspect.signature(cls).parameters.values())
+                if (not parameters or parameters[0].kind not in
+                        (inspect.Parameter.POSITIONAL_ONLY, inspect.Parameter.POSITIONAL_OR_KEYWORD)):
+                    reason = "parameter_iterable_not_positional"
+                elif parameters[0].name in ("optimizer", "base_optimizer", "optimizers") or (
+                        isinstance(parameters[0].annotation, type) and issubclass(parameters[0].annotation, Optimizer)):
+                    reason = "requires_optimizer_instance"
+                elif len(parameters) > 65 or any(p.kind == p.POSITIONAL_ONLY and p.default is p.empty for p in parameters[1:]):
+                    reason = "unsupported_constructor"
+            except (TypeError, ValueError):
+                reason = "constructor_signature_unavailable"
+        if reason is not None:
+            excluded.append({"name": name, "reason": reason})
+            continue
+        fields = []
+        for p in parameters[1:]:
+            if p.kind not in (p.POSITIONAL_OR_KEYWORD, p.KEYWORD_ONLY):
+                continue
+            field = parameter_details(p)
+            # betas and similar numeric tuple defaults can be edited as JSON arrays.
+            value = p.default
+            if type(value) in (list, tuple) and len(value) <= 32 and all(
+                    (type(x) is int and abs(x) <= 9007199254740991) or (type(x) is float and math.isfinite(x)) for x in value):
+                field.update(default=list(value), default_available=True, type_hint="collection")
+            fields.append(field)
+        optimizers.append({"name": name, "reference": import_name + ":" + name,
+                           "signature": {"status": "observed", "parameters": fields, "truncated": False}})
+    return {"status": "observed", "optimizers": optimizers, "excluded": excluded, "truncated": len(candidates) > 2048}
+
 if project in sys.path:
     sys.path.remove(project)
 sys.path.insert(0, project)
@@ -182,6 +441,19 @@ try:
             runtime_check_result = None
             device_inventory = None
             layer_catalog = None
+            if check_schedulers:
+                scheduler_catalog = inspect_schedulers(module)
+            if scheduler_preview is not None:
+                try:
+                    preview_result = preview_schedule(module, scheduler_preview)
+                except Exception as error:
+                    preview_result = {"status":"failed","reason":str(error)[:256]}
+            optimizer_catalog = None
+            if check_optimizers:
+                try:
+                    optimizer_catalog = inspect_optimizers(module)
+                except Exception as error:
+                    optimizer_catalog = {"status": "failed", "optimizers": [], "failure_reason": type(error).__name__}
             operator_catalog = None
             if check_operators:
                 try:
@@ -221,6 +493,8 @@ try:
                                         if isinstance(name, str) and name.isidentifier()
                                         and not name.startswith("_") and isinstance(value, type)
                                         and issubclass(value, module.nn.Module))
+                    loss_module = getattr(getattr(module.nn, "modules", None), "loss", None)
+                    loss_base = getattr(loss_module, "_Loss", None)
                     layers = []
                     for name, value in candidates[:2048]:
                         try:
@@ -230,7 +504,20 @@ try:
                                          "truncated": len(parameters) > 32}
                         except Exception:
                             signature = {"status": "unavailable"}
-                        layers.append({"name": name, "signature": signature})
+                        layer = {"name": name, "signature": signature}
+                        if isinstance(loss_base, type) and issubclass(value, loss_base) and not inspect.isabstract(value):
+                            try:
+                                forward = inspect.signature(value.forward)
+                                # Unbound forward receives self plus the prediction and target.
+                                # Variadic forwards alone provide no two-tensor contract.
+                                forward.bind(None, None, None)
+                                positional = [p for p in forward.parameters.values() if p.kind in
+                                              (p.POSITIONAL_ONLY, p.POSITIONAL_OR_KEYWORD)]
+                                if len(positional) >= 3:
+                                    layer["objective_inputs"] = [p.name for p in positional[1:3]]
+                            except (TypeError, ValueError):
+                                pass
+                        layers.append(layer)
                     layer_catalog = {"status": "observed", "layers": layers,
                                      "truncated": len(candidates) > 2048}
                 except Exception as error:
@@ -332,6 +619,8 @@ try:
                             "device": "cpu", "kept_indices": kept,
                             "runtime_version": str(getattr(torchvision, "__version__", installed_version))[:200],
                         }
+                    elif key == "gymnasium" and rollout is not None:
+                        runtime_check_result = gym_rollout(module, rollout)
                     elif key == "gymnasium":
                         import numpy as np
                         gymnasium = importlib.import_module("gymnasium")
@@ -371,6 +660,12 @@ try:
         result["device_inventory"] = device_inventory
     if check_layers:
         result["layer_catalog"] = layer_catalog
+    if check_schedulers:
+        result["scheduler_catalog"] = scheduler_catalog
+    if scheduler_preview is not None:
+        result["scheduler_preview"] = preview_result
+    if check_optimizers:
+        result["optimizer_catalog"] = optimizer_catalog
     if check_operators:
         result["operator_catalog"] = operator_catalog
     print(json.dumps(result))
@@ -544,9 +839,13 @@ def probe_environment_libraries(request):
         request.get("venv"),
     )
     check_runtime = request.get("check_runtime") is True
+    rollout = request.get("rollout")
     check_devices = request.get("device_inventory") is True
     check_layers = request.get("layer_catalog") is True
     check_operators = request.get("operator_catalog") is True
+    check_schedulers = request.get("scheduler_catalog") is True
+    preview = request.get("scheduler_preview")
+    check_optimizers = request.get("optimizer_catalog") is True
     selected_roots = configure_project_import_roots(request)
     project_root = Path(request.get("project_root") or Path.cwd()).resolve(strict=True)
     requested_cwd = runtime.get("working_directory")
@@ -570,6 +869,39 @@ def probe_environment_libraries(request):
         elif os.path.dirname(target_python):
             target_python = os.path.abspath(target_python)
     requested = _requested_probe_libraries(request.get("libraries"))
+    if rollout is not None:
+        policy = rollout.get("policy") if isinstance(rollout, dict) else None
+        environment = rollout.get("environment") if isinstance(rollout, dict) else None
+        metric = rollout.get("endpoint_metric") if isinstance(rollout, dict) else None
+        valid_metric = metric is None or (isinstance(metric, str) and 0 < len(metric) <= 80
+                                          and all(ch.isalnum() or ch in "-_." for ch in metric))
+        trainer = rollout.get("trainer") if isinstance(rollout, dict) else None
+        valid_policy = isinstance(policy, dict) and (
+            policy == {"kind": "sample_space"}
+            or set(policy) == {"kind", "action"} and policy["kind"] == "constant_action"
+            and type(policy["action"]) is int and -(2**31) <= policy["action"] < 2**31
+        )
+        if trainer is not None:
+            factory = trainer.get("factory", "") if isinstance(trainer, dict) else ""
+            points = factory.split(":") if isinstance(factory, str) else []
+            seeds = trainer.get("evaluation_seeds") if isinstance(trainer, dict) else None
+            params = trainer.get("params", {}) if isinstance(trainer, dict) else None
+            limit = trainer.get("evaluation_steps") if isinstance(trainer, dict) else None
+            valid_policy = (policy is None and isinstance(trainer, dict)
+                and set(trainer) <= {"factory", "evaluation_seeds", "evaluation_steps", "params", "state"}
+                and len(points) == 2 and all(part.isidentifier() for point in points for part in point.split("."))
+                and isinstance(params, dict) and not {"seed", "state"} & params.keys()
+                and isinstance(seeds, list) and 1 <= len(seeds) <= 8
+                and all(type(seed) is int and 0 <= seed < 2**32 for seed in seeds) and len(set(seeds)) == len(seeds)
+                and type(limit) is int and 1 <= limit <= 128)
+        if (not check_runtime or requested != ["gymnasium"] or not isinstance(rollout, dict)
+                or set(rollout) - {"policy", "trainer", "environment", "seed", "steps", "endpoint_metric"}
+                or not isinstance(environment, str) or not 0 < len(environment) <= 120
+                or not all(ch.isascii() and (ch.isalnum() or ch in "/-_.") for ch in environment)
+                or type(rollout.get("seed")) is not int or not 0 <= rollout["seed"] < 2**32
+                or type(rollout.get("steps")) is not int or not 1 <= rollout["steps"] <= 128
+                or not valid_policy or not valid_metric):
+            raise UserError("RL_ROLLOUT_SPEC_INVALID", "请选择 Gymnasium 环境、评估策略、种子和最多 128 次步进。")
     if check_layers and requested != ["torch"]:
         raise UserError("ENVIRONMENT_LAYER_CATALOG_INVALID", "Layer 清单要求单独显式指定 --library torch。")
     if check_runtime and len(requested) > 4:
@@ -600,6 +932,10 @@ def probe_environment_libraries(request):
                 "1" if check_devices else "0",
                 "1" if check_layers else "0",
                 "1" if check_operators else "0",
+                "1" if check_optimizers else "0",
+                "1" if check_schedulers else "0",
+                json.dumps(preview),
+                json.dumps(rollout),
             ],
             f"显式 Python 库导入探测：{key}",
             timeout=120,
@@ -651,6 +987,8 @@ def probe_environment_libraries(request):
                 "status": "not_run",
                 "reason": "import_failed" if value["status"] == "import_failed" else "runtime_result_unavailable",
             }
+            if rollout is not None:
+                probe["runtime_check"]["next_action"] = "select_python_with_gymnasium"
         inventory = value.get("device_inventory")
         if check_devices:
             if isinstance(inventory, dict):
@@ -678,6 +1016,14 @@ def probe_environment_libraries(request):
                 probe["operator_catalog"] = catalog
             else:
                 probe["operator_catalog"] = {"status": "unknown", "operators": [], "reason": "import_unavailable"}
+        if check_schedulers:
+            probe["scheduler_catalog"] = value.get("scheduler_catalog") or {"status":"unknown","schedulers":[]}
+        if preview is not None:
+            probe["scheduler_preview"] = value.get("scheduler_preview") or {"status":"unknown"}
+        if check_optimizers:
+            catalog = value.get("optimizer_catalog")
+            probe["optimizer_catalog"] = catalog if isinstance(catalog, dict) else {
+                "status": "unknown", "optimizers": [], "reason": "import_unavailable"}
         probes.append(probe)
     return {
         "python_executable": target_python,

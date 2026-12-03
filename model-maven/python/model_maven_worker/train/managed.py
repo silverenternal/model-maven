@@ -10,6 +10,7 @@ from ..data.augment import apply_batch_augmentations
 from .device import is_out_of_memory, out_of_memory_error
 from .state import SampleIdentityTracker
 from .optimizers import construct_optimizer
+from .schedulers import GraphScheduler
 
 
 def run_managed_steps(runtime, model, request, restore=None, checkpoint_callback=None):
@@ -43,7 +44,11 @@ def run_managed_steps(runtime, model, request, restore=None, checkpoint_callback
     parameters = list(model.parameters())
     if not parameters:
         raise UserError("MODEL_PARAMETERS_MISSING", "模型没有可供优化器更新的参数。")
-    if factory_ref is None:
+    if factory_ref is None and callable(getattr(model, "model_maven_parameter_groups", None)):
+        optimizer, optimizer_identity = construct_optimizer(
+            runtime, model, "torch.optim:AdamW", {"lr": float(lr), "weight_decay": float(weight_decay)}
+        )
+    elif factory_ref is None:
         optimizer = runtime.torch.optim.AdamW(parameters, lr=float(lr), weight_decay=float(weight_decay))
         optimizer_identity = None
     else:
@@ -55,6 +60,11 @@ def run_managed_steps(runtime, model, request, restore=None, checkpoint_callback
             raise UserError("RESUME_OPTIMIZER_INCOMPATIBLE", "优化器工厂、参数、类型或参数组与 checkpoint 不一致。")
     elif engine_restore.get("optimizer_state") is not None and engine_restore.get("optimizer_identity") is not None:
         raise UserError("RESUME_OPTIMIZER_INCOMPATIBLE", "自定义优化器 checkpoint 不能使用默认 AdamW 恢复。")
+    scheduler_spec = getattr(model, "_model_maven_scheduler", None)
+    if scheduler_spec and (restore or {}).get("completed_steps", 0) > 0 and not engine_restore.get("scheduler"):
+        raise UserError("RESUME_SCHEDULER_MISMATCH", "当前模型声明调度器，但 checkpoint 没有对应状态。")
+    # Construct before loading optimizer state; scheduler constructors can reset current rates.
+    schedule = GraphScheduler(runtime, optimizer, scheduler_spec, engine_restore.get("scheduler"))
     if engine_restore.get("optimizer_state") is not None:
         try:
             optimizer.load_state_dict(engine_restore["optimizer_state"])
@@ -81,12 +91,15 @@ def run_managed_steps(runtime, model, request, restore=None, checkpoint_callback
     last_loss = None
     started = time.perf_counter()
     supervision = request.get("_training_supervision")
+    mechanism = request.get("_mechanism_trace")
     if supervision is not None:
         supervision.restore_coverage(
             engine_restore.get("supervision_coverage"), prior_steps=completed
         )
 
     for index in range(completed, steps):
+        if mechanism:
+            mechanism.start_step()
         context = runtime.step_context(index + 1, steps)
         if supervision is not None:
             context._sample_ids_callback = supervision.report_sample_ids
@@ -151,7 +164,10 @@ def run_managed_steps(runtime, model, request, restore=None, checkpoint_callback
                     updated_names.add(name)
             if gradient_count == 0:
                 raise UserError("GRADIENT_MISSING", "本步没有优化器管理的模型参数获得梯度。")
+            before = mechanism.before_update(optimizer, optimized_ids) if mechanism else None
             optimizer.step()
+            if mechanism:
+                mechanism.after_update(index + 1, before, context._routes, context._sample_ids_report)
             for name, parameter in model.named_parameters():
                 if not bool(runtime.torch.isfinite(parameter.detach()).all().item()):
                     raise UserError("PARAMETER_NONFINITE", f"优化器更新后参数 {name} 包含 NaN 或无穷大。")
@@ -161,6 +177,11 @@ def run_managed_steps(runtime, model, request, restore=None, checkpoint_callback
                         raise UserError("OPTIMIZER_STATE_NONFINITE", f"优化器状态 {state_name} 包含 NaN 或无穷大。")
 
             current_loss = runtime.scalar_value(loss, "loss")
+            validation = {}
+            if scheduler_spec:
+                phase = "learning rate scheduler"
+                validation = schedule.validation_values(runtime, request, batch_fn, step_fn, model, index + 1, result)
+                schedule.advance(index + 1, current_loss, metrics, validation)
             runtime.add_finite_total(sums, counts, "loss", current_loss, "losses")
             for name, value in named_losses.items():
                 runtime.add_finite_total(loss_sums, loss_counts, name, value, "losses")
@@ -176,6 +197,7 @@ def run_managed_steps(runtime, model, request, restore=None, checkpoint_callback
                     completed,
                     {
                         "optimizer_state": optimizer.state_dict(),
+                        **({"scheduler": schedule.checkpoint()} if scheduler_spec else {}),
                         **({"optimizer_identity": optimizer_identity} if optimizer_identity is not None else {}),
                         "metrics": {
                             "loss_sums": sums,
@@ -190,6 +212,12 @@ def run_managed_steps(runtime, model, request, restore=None, checkpoint_callback
                         "sample_identity": sample_identity.checkpoint_state(),
                         "supervision_coverage": supervision.checkpoint_coverage()
                         if supervision is not None else None,
+                        **({"progress_observation": {
+                            "loss": current_loss,
+                            "metrics": metrics,
+                            "validation": validation,
+                            "parameters_with_gradient": gradient_count,
+                        }} if request.get("interactive_progress") else {}),
                     },
                 )
                 if should_stop:
@@ -237,6 +265,7 @@ def run_managed_steps(runtime, model, request, restore=None, checkpoint_callback
         "requested_steps": steps,
         "completed_steps": completed,
         "optimizer_updates": completed,
+        **({"scheduler": schedule.report()} if scheduler_spec else {}),
         "trainable_parameters": sum(1 for parameter in model.parameters() if parameter.requires_grad),
         "trainable_parameter_count": sum(parameter.numel() for parameter in model.parameters() if parameter.requires_grad),
         "parameters_with_gradient": len(updated_names),

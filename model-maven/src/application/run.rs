@@ -155,6 +155,7 @@ impl<B: Backend> Application<B> {
         }
         if let Command::Workspace { command: workspace_command } = command {
             let (request_json, identity_only, expected_identity) = match workspace_command {
+                WorkspaceCommand::Shared { .. } => return Report::error("workspace", "REQUEST_INVALID", "该工作区命令需要从专用入口执行。", ""),
                 WorkspaceCommand::AuthorizationIdentity { request_json } => (request_json, true, None),
                 WorkspaceCommand::Run { request_json, if_authorization_identity } =>
                     (request_json, false, Some(if_authorization_identity.as_str())),
@@ -236,7 +237,7 @@ impl<B: Backend> Application<B> {
                 command,
                 Command::Model {
                     command: ModelCommand::Probe { .. }
-                } | Command::Assembly {
+                } | Command::GraphDraftProbe { .. } | Command::Assembly {
                     command: AssemblyCommand::Patch { apply: false, .. }
                 } | Command::Assembly {
                     command: AssemblyCommand::Route { dry_run: true, .. }
@@ -586,6 +587,9 @@ impl<B: Backend> Application<B> {
         if let Command::GraphPlan { graph, if_graph } = command {
             return super::graph::plan(graph, if_graph);
         }
+        if let Command::GraphImpact { graph, if_graph, node, observation } = command {
+            return super::graph::analyze_impact(graph, if_graph, node, observation.as_deref());
+        }
         if let Command::GraphEditPlan { graph, if_graph, operations, if_operations } = command {
             return super::graph_edit::plan(graph, if_graph, operations, if_operations);
         }
@@ -598,8 +602,9 @@ impl<B: Backend> Application<B> {
         if let Command::GraphGenerate { graph, if_graph, output, if_source, apply, if_plan } = command {
             return super::graph::generate(self, graph, if_graph, output.as_deref(), if_source.as_deref(), *apply, if_plan.as_deref());
         }
-        if let Command::GraphDraftProbe { graph, if_graph, snapshot, input_sha256, batch, model_device, if_config } = command {
-            return super::graph::draft_probe(self, cli, graph, if_graph, snapshot, input_sha256, batch.as_deref(), model_device.as_deref(), if_config);
+        if let Command::GraphDraftProbe { graph, if_graph, snapshot, input_sha256, batch, model_device, if_config, trial_one, diagnostic_updates, observe_definition, diagnostic_checkpoint, diagnostic_checkpoint_sha256, eval_split, invariance_check } = command {
+            let branch = diagnostic_checkpoint.as_deref().zip(diagnostic_checkpoint_sha256.as_deref());
+            return super::graph::draft_probe(self, cli, graph, if_graph, snapshot.as_deref(), input_sha256.as_deref(), batch.as_deref(), model_device.as_deref(), if_config, *trial_one, *diagnostic_updates, observe_definition, eval_split.as_deref(), invariance_check.as_deref(), branch);
         }
         if let Command::GraphBind { graph, if_graph, source, if_config, include_data, apply, if_plan } = command {
             return super::graph::bind_project(self, graph, if_graph, source, if_config, *include_data, *apply, if_plan.as_deref());
@@ -610,11 +615,14 @@ impl<B: Backend> Application<B> {
         if let Command::GraphDeliveryPlan { draft, if_draft, output, if_base, source } = command {
             return super::graph::delivery_plan(self, draft, if_draft, output, if_base, source);
         }
-        if let Command::GraphDeliveryStart { draft, if_draft, output, if_base, source, if_plan } = command {
-            return super::graph::delivery_start(self, draft, if_draft, output, if_base, source, if_plan);
+        if let Command::GraphDeliveryStart { draft, if_draft, output, if_base, source, if_plan, protection } = command {
+            return super::graph::delivery_start(self, cli, draft, if_draft, output, if_base, source, if_plan, protection);
         }
         if let Command::GraphDeliveryStatus = command {
             return super::graph::delivery_status(self);
+        }
+        if let Command::GraphDeliveryUndo { apply, if_delivery } = command {
+            return super::graph_delivery_undo::run(*apply, if_delivery.as_deref());
         }
         if let Command::GraphDeliveryArchive { if_plan } = command {
             return super::graph::delivery_archive(if_plan);
@@ -845,7 +853,6 @@ impl<B: Backend> Application<B> {
                 Err(report) => return report,
             },
             Command::Doctor => unreachable!(),
-            Command::Web { .. } => unreachable!("main handles embedded WebUI server"),
             Command::Completions { .. } => unreachable!("main handles shell completion generation"),
             Command::Assembly { .. } => unreachable!(),
             Command::Config { .. } => unreachable!(),
@@ -854,11 +861,11 @@ impl<B: Backend> Application<B> {
             Command::RecipeSync { .. } => unreachable!(),
             Command::RecipeLayerPlan { .. } => unreachable!(),
             Command::RecipeLayerEditPlan { .. } => unreachable!(),
-            Command::GraphPlan { .. } => unreachable!(),
+            Command::GraphPlan { .. } | Command::GraphImpact { .. } => unreachable!(),
             Command::GraphImportScaffold { .. } => unreachable!(),
             Command::GraphReorderPlan { .. } => unreachable!(),
             Command::GraphGenerate { .. } | Command::GraphDraftProbe { .. } | Command::GraphBind { .. } | Command::GraphEditPlan { .. } => unreachable!(),
-            Command::GraphSave { .. } | Command::GraphDeliveryPlan { .. } | Command::GraphDeliveryStart { .. } | Command::GraphDeliveryResume { .. } | Command::GraphDeliveryStatus | Command::GraphDeliveryArchive { .. } => unreachable!(),
+            Command::GraphSave { .. } | Command::GraphDeliveryPlan { .. } | Command::GraphDeliveryStart { .. } | Command::GraphDeliveryResume { .. } | Command::GraphDeliveryStatus | Command::GraphDeliveryArchive { .. } | Command::GraphDeliveryUndo { .. } => unreachable!(),
             Command::RecipeBundle { .. } => unreachable!(),
             Command::Scaffold { .. } => unreachable!(),
             Command::Env { .. } => unreachable!(),
@@ -867,7 +874,7 @@ impl<B: Backend> Application<B> {
             Command::Variant { .. } => unreachable!(),
             Command::Runs { .. } => unreachable!(),
             Command::Export { .. } => unreachable!(),
-            Command::Workspace { .. } => unreachable!(),
+            Command::Workspace { .. } | Command::Web { .. } | Command::Mcp { .. } | Command::Agent { .. } => unreachable!(),
             Command::Evaluate { .. } => unreachable!(),
             Command::Discover { .. } => unreachable!(),
             Command::LoopTrial { .. } => unreachable!(),

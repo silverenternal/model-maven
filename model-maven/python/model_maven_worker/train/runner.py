@@ -33,6 +33,17 @@ class TrainingRunRuntime:
     pytorch_version: str
 
 
+def _graph_loss_is_stateless(runtime, objective):
+    if not isinstance(objective, dict) or not isinstance(objective.get("loss"), str):
+        return False
+    loss = objective["loss"]
+    if loss in {"mse", "cross_entropy"} or loss.startswith(("torch.nn:", "torch.nn.functional:")):
+        return True
+    if ":" not in loss:
+        return False
+    return getattr(runtime.entrypoint(loss), "MODEL_MAVEN_STATELESS", False) is True
+
+
 def run_training_run(runtime, model, request, source_manifest):
     mode = request.get("training_mode", "managed-step")
     if mode == "external-loop":
@@ -68,6 +79,16 @@ def run_training_run(runtime, model, request, source_manifest):
     loop_fn = runtime.entrypoint(request["training_loop"]) if mode == "external-loop" else None
     step_fn = runtime.entrypoint(request["training_step"]) if mode != "external-loop" else None
     batch_fn = runtime.entrypoint(request["batch"]) if mode != "external-loop" else None
+    graph_objectives = getattr(step_fn, "MODEL_MAVEN_GRAPH_OBJECTIVES", None)
+    if isinstance(graph_objectives, list):
+        effective = request.get("training_params", {}).get("objectives")
+        if effective is None:
+            effective = graph_objectives
+        # Explicit step parameters may replace an otherwise stateless built-in
+        # with a user callable holding Python state outside the checkpoint.
+        step_fn.MODEL_MAVEN_STATELESS = isinstance(effective, list) and bool(effective) and all(
+            _graph_loss_is_stateless(runtime, item) for item in effective
+        )
     callable_contexts = {}
     selected_callables = (
         {"loop": (loop_fn, "external-loop")}
@@ -219,6 +240,7 @@ def run_training_run(runtime, model, request, source_manifest):
     )
 
     def checkpoint(completed_steps, engine_state):
+        observation = engine_state.pop("progress_observation", {})
         stop_path = request.get("stop_file")
         stop_requested = False
         if stop_path:
@@ -244,6 +266,7 @@ def run_training_run(runtime, model, request, source_manifest):
                 "total": steps,
                 "mean_loss": loss_sum / loss_count if loss_count else None,
                 "checkpoint": checkpoint_saved,
+                **observation,
             })
         force_checkpoint = bool(request.pop("_force_checkpoint", False))
         if (

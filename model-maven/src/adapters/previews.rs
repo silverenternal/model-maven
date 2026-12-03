@@ -430,7 +430,7 @@ impl FilePreviewStore {
             .sync_all()
             .map_err(|error| error.to_string())?;
         temporary.persist(path).map_err(|error| error.to_string())?;
-        crate::adapters::sync_directory(parent)
+        super::sync_directory(parent)
             .map_err(|error| error.to_string())
     }
 

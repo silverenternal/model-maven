@@ -107,6 +107,17 @@ pub struct Cli {
 
 #[derive(Debug, Clone, Subcommand)]
 pub enum Command {
+    #[command(about = "在当前项目打开本地 Web 工作台")]
+    Web {
+        #[arg(long, value_name = "DIRECTORY", help = "打开现有工作区；默认当前目录")]
+        project: Option<PathBuf>,
+        #[arg(long, default_value_t = 0, help = "本机端口；零由系统分配")]
+        port: u16,
+        #[arg(long, value_name = "ID", help = "打开已保存的建模任务")]
+        task: Option<String>,
+        #[arg(long, help = "只输出访问链接，不打开系统浏览器")]
+        no_open: bool,
+    },
     #[command(about = "试跑用户自有的纯 Python 循环，不自动导入或绑定机器学习框架")]
     LoopTrial {
         #[arg(long = "loop", help = "用户循环入口 module:callable，签名为 loop(None, context, **params)")]
@@ -464,6 +475,17 @@ pub enum Command {
         #[arg(long, value_name = "SHA256", help = "图文件内容摘要")]
         if_graph: String,
     },
+    #[command(about = "只读分析节点改动的共享调用、数据和下游检查")]
+    GraphImpact {
+        #[arg(long, value_name = "FILE")]
+        graph: PathBuf,
+        #[arg(long, value_name = "SHA256")]
+        if_graph: String,
+        #[arg(long)]
+        node: String,
+        #[arg(long, value_name = "FILE")]
+        observation: Option<PathBuf>,
+    },
     #[command(about = "按稳定 ID 只读预览一组图编辑；不写入项目或运行模型")]
     GraphEditPlan {
         #[arg(long, value_name = "FILE")]
@@ -516,22 +538,42 @@ pub enum Command {
         #[arg(long, requires = "apply", value_name = "SHA256")]
         if_plan: Option<String>,
     },
-    #[command(about = "在独立 worker 中用已捕获输入预览未保存的图草稿")]
+    #[command(about = "在独立 worker 中用图声明的批次或已捕获输入试跑当前图")]
     GraphDraftProbe {
         #[arg(long, value_name = "FILE")]
         graph: PathBuf,
         #[arg(long, value_name = "SHA256")]
         if_graph: String,
-        #[arg(long, value_name = "FILE")]
-        snapshot: PathBuf,
-        #[arg(long, value_name = "SHA256")]
-        input_sha256: String,
-        #[arg(long, value_name = "MODULE:CALLABLE")]
+        #[arg(long, value_name = "FILE", required_unless_present_any = ["capture_input_to", "trial_one"], conflicts_with = "capture_input_to", requires = "input_sha256")]
+        snapshot: Option<PathBuf>,
+        #[arg(long, value_name = "SHA256", requires = "snapshot")]
+        input_sha256: Option<String>,
+        #[arg(long, value_name = "MODULE:CALLABLE", conflicts_with = "capture_input_to")]
         batch: Option<String>,
         #[arg(long, value_name = "DEVICE", help = "预览模型设备；不会自动迁移捕获的输入")]
         model_device: Option<String>,
         #[arg(long, value_name = "SHA256")]
         if_config: String,
+        #[arg(long, conflicts_with_all = ["capture_input_to", "batch"], help = "按草稿声明在临时模型上验证一次实际训练更新")]
+        trial_one: bool,
+        #[arg(long, value_parser = clap::value_parser!(u32).range(2..=5), requires = "snapshot",
+            conflicts_with_all = ["trial_one", "capture_input_to", "batch"],
+            help = "对同一捕获批次执行有界的早期更新诊断")]
+        diagnostic_updates: Option<u32>,
+        #[arg(long, value_name = "DEFINITION_ID", requires = "diagnostic_updates",
+            help = "记录指定图组件的激活、梯度和更新，可重复")]
+        observe_definition: Vec<String>,
+        #[arg(long, value_name = "RUN_ID", requires_all = ["diagnostic_updates", "diagnostic_checkpoint_sha256"],
+            help = "从已确认的训练 checkpoint 取权重，临时分支诊断，使用防串扰的新优化器与随机种子")]
+        diagnostic_checkpoint: Option<String>,
+        #[arg(long, value_name = "SHA256", requires = "diagnostic_checkpoint")]
+        diagnostic_checkpoint_sha256: Option<String>,
+        #[arg(long, requires = "snapshot", value_parser = ["val", "test"], help = "临时更新后，在固定的 CSV 留出切分评估一批")]
+        eval_split: Option<String>,
+        #[arg(long, value_name = "CHECK_JSON", requires = "snapshot",
+            conflicts_with_all = ["trial_one", "diagnostic_updates"],
+            help = "按已声明的规则比较同一捕获输入及其受控变换")]
+        invariance_check: Option<PathBuf>,
     },
     #[command(about = "审核并有条件地将已保存图源码和声明数据一起绑定到现有项目")]
     GraphBind {
@@ -586,6 +628,14 @@ pub enum Command {
         #[arg(long)] if_base: String,
         #[arg(long)] source: String,
         #[arg(long)] if_plan: String,
+        #[command(flatten)] protection: GraphDeliveryProtection,
+    },
+    #[command(about = "审核并有条件撤销最近的图、源码与项目配置交付")]
+    GraphDeliveryUndo {
+        #[arg(long, requires = "if_delivery")]
+        apply: bool,
+        #[arg(long, requires = "apply")]
+        if_delivery: Option<String>,
     },
     #[command(about = "查看未完成图交付的各阶段状态，不执行提交")]
     GraphDeliveryStatus,
@@ -733,10 +783,20 @@ pub enum Command {
         #[command(subcommand)]
         command: VariantCommand,
     },
-    #[command(about = "工作区内部只读操作")]
+    #[command(about = "项目工作台的共享状态与操作")]
     Workspace {
         #[command(subcommand)]
         command: WorkspaceCommand,
+    },
+    #[command(about = "Discover and call the public agent API")]
+    Agent {
+        #[command(subcommand)]
+        command: AgentCommand,
+    },
+    #[command(about = "Expose the current project as a local MCP server")]
+    Mcp {
+        #[command(subcommand)]
+        command: McpCommand,
     },
     #[command(about = "将正式训练的代码快照与 checkpoint 导出为可验证工程包")]
     Export {
@@ -756,15 +816,6 @@ pub enum Command {
     },
     #[command(about = "检查 Python/PyTorch 和当前实际能力")]
     Doctor,
-    #[command(about = "启动内嵌式本地 WebUI 模型设计与诊断工作台")]
-    Web {
-        #[arg(long, default_value = "127.0.0.1", help = "本地监听地址（默认仅绑定回环接口）")]
-        host: String,
-        #[arg(long, default_value_t = 7860, help = "本地监听端口（传 0 自动分配空闲端口）")]
-        port: u16,
-        #[arg(long, help = "不自动唤起系统默认浏览器")]
-        no_open: bool,
-    },
     #[command(about = "输出当前 shell 的动态补全加载命令")]
     Completions {
         #[arg(value_parser = ["bash", "elvish", "fish", "powershell", "zsh"], help = "目标 shell")]
@@ -772,8 +823,93 @@ pub enum Command {
     },
 }
 
+#[derive(Args, Debug, Clone)]
+pub struct GraphDeliveryProtection {
+    #[arg(long, requires = "protection_input_sha256", value_name = "FILE")]
+    pub protection_snapshot: Option<PathBuf>,
+    #[arg(long, requires = "protection_snapshot", value_name = "SHA256")]
+    pub protection_input_sha256: Option<String>,
+    #[arg(long, value_name = "FILE", help = "本项目批准的 NewEra 来源配置")]
+    pub knowledge_config: Option<PathBuf>,
+}
+
+#[derive(Debug, Clone, Subcommand)]
+pub enum AgentCommand {
+    #[command(about = "Print the versioned, machine-readable agent capabilities")]
+    Describe {
+        #[arg(long, value_name = "DIRECTORY")]
+        project: Option<PathBuf>,
+        #[arg(long, value_name = "ID")]
+        grant: Option<String>,
+    },
+    #[command(about = "Call a public tool with a JSON object on stdin")]
+    Call {
+        tool: String,
+        #[arg(long, value_name = "DIRECTORY")]
+        project: Option<PathBuf>,
+        #[arg(long, value_name = "ID")]
+        grant: Option<String>,
+    },
+    #[command(about = "Authorize named tools for a local external agent")]
+    Authorize {
+        #[arg(long, value_name = "DIRECTORY")]
+        project: Option<PathBuf>,
+        #[arg(long, required = true, value_name = "TOOL")]
+        allow: Vec<String>,
+        #[arg(long, value_parser = clap::value_parser!(u32).range(1..=3600))]
+        seconds: u32,
+        #[arg(long, default_value_t = 0, value_parser = clap::value_parser!(u32).range(0..=32))]
+        checks: u32,
+        #[arg(long, value_name = "ID")]
+        task: Option<String>,
+        #[arg(long, value_name = "LABEL")]
+        source: Vec<String>,
+        #[arg(long, value_name = "MODULE")]
+        library: Vec<String>,
+        #[arg(long, value_name = "SHA256")]
+        delivery_plan: Option<String>,
+        #[arg(long, value_name = "SHA256")]
+        publication_plan: Option<String>,
+        #[arg(long, value_name = "SHA256")]
+        execution_plan: Option<String>,
+        #[arg(long, value_name = "RUN")]
+        run: Vec<String>,
+    },
+    #[command(about = "Revoke a local agent grant")]
+    Revoke {
+        id: String,
+        #[arg(long, value_name = "DIRECTORY")]
+        project: Option<PathBuf>,
+    },
+}
+
+#[derive(Debug, Clone, Subcommand)]
+pub enum McpCommand {
+    #[command(about = "Launch Codex with this project's Model Maven MCP server")]
+    Codex {
+        #[arg(long, value_name = "DIRECTORY")]
+        project: Option<PathBuf>,
+        #[arg(long, value_name = "ID")]
+        grant: Option<String>,
+        #[arg(last = true, value_name = "CODEX_ARGS")]
+        args: Vec<std::ffi::OsString>,
+    },
+    #[command(about = "Serve one project over MCP stdio")]
+    Serve {
+        #[arg(long, value_name = "DIRECTORY")]
+        project: Option<PathBuf>,
+        #[arg(long, value_name = "ID")]
+        grant: Option<String>,
+    },
+}
+
 #[derive(Debug, Clone, Subcommand)]
 pub enum WorkspaceCommand {
+    #[command(about = "通过标准输入读写共享的工作台草稿")]
+    Shared {
+        #[arg(long, value_name = "DIRECTORY")]
+        project: Option<PathBuf>,
+    },
     #[command(hide = true, about = "为目标操作解析可复核授权身份；不会启动 Python")]
     AuthorizationIdentity {
         #[arg(long = "request-json", value_name = "JSON", help = "规范化目标 CLI 参数的 JSON 字符串数组")]
@@ -872,6 +1008,15 @@ pub enum EnvironmentCommand {
         layer_catalog: bool,
         #[arg(long, help = "列出显式指定模块中的公开类和函数及可观察签名；不构造对象，不代表模型兼容")]
         operator_catalog: bool,
+        #[arg(long, help = "导入所选模块及 torch.optim，发现 managed-step 可构造和调用的优化器类与参数")]
+        optimizer_catalog: bool,
+        #[arg(long, help = "读取指定库中的学习率调度器及其构造签名")]
+        scheduler_catalog: bool,
+        #[arg(long, value_name = "JSON", value_parser = parse_scheduler_preview, help = "用临时参数组预演指定调度器的更新曲线")]
+        scheduler_preview: Option<serde_json::Value>,
+        #[arg(long, value_name = "JSON", requires = "check_runtime", value_parser = parse_rollout,
+            help = "在明确选择的强化学习环境中按固定种子评估有界轨迹")]
+        rollout: Option<serde_json::Value>,
     },
     #[command(about = "归档并离线重建与当前 Python ABI 匹配的锁定依赖")]
     Wheelhouse {
@@ -1245,7 +1390,7 @@ pub struct TrainingInputs {
     pub batch_device_policy: Option<String>,
     #[arg(long = "if-repeat-inputs-sha256", value_name = "SHA256", help = "仅当重复试跑的历史输入与 runs show 回执一致时执行")]
     pub if_repeat_inputs_sha256: Option<String>,
-    #[arg(long = "optimizer-factory", help = "managed-step 优化器工厂 module:callable；接收模型和显式参数")]
+    #[arg(long = "optimizer-factory", help = "managed-step 优化器类或工厂 module:callable；类绑定可训练参数，工厂接收模型")]
     pub optimizer_factory: Option<String>,
     #[arg(long = "optimizer-param", value_name = "NAME=JSON", requires = "optimizer_factory", help = "优化器工厂参数；会记录到运行与检查点中，勿填写密钥")]
     pub optimizer_params: Vec<String>,
@@ -1805,6 +1950,26 @@ pub struct AugmentEditOptions {
     pub dry_run: bool,
     #[arg(long, help = "仅当项目配置仍为该内容版本时执行编辑")]
     pub if_config_revision: Option<String>,
+}
+
+fn parse_rollout(raw: &str) -> Result<serde_json::Value, String> {
+    let specification: serde_json::Value =
+        serde_json::from_str(raw).map_err(|error| error.to_string())?;
+    if raw.len() > 1024 || !specification.is_object() {
+        return Err("评估轨迹声明应为不超过 1 KiB 的 JSON 对象。".into());
+    }
+    Ok(specification)
+}
+
+fn parse_scheduler_preview(raw: &str) -> Result<serde_json::Value, String> {
+    if raw.len() > 65_536 {
+        return Err("调度器预演参数最多 64 KiB".into());
+    }
+    let parsed: serde_json::Value = serde_json::from_str(raw).map_err(|e| format!("JSON 参数无效：{e}"))?;
+    if !parsed.is_object() {
+        return Err("调度器预演参数需要 JSON 对象".into());
+    }
+    Ok(parsed)
 }
 
 fn parse_preview_samples(value: &str) -> Result<usize, String> {
